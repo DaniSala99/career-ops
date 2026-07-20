@@ -1,0 +1,36 @@
+{
+  "name": "career-ops-server",
+  "version": "0.1.0",
+  "description": "Backend multi-utente del servizio job-swipe costruito sopra il motore career-ops",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "node --watch src/app.mjs",
+    "start": "node src/app.mjs",
+    "db:generate": "drizzle-kit generate --config=drizzle.config.mjs",
+    "db:migrate": "drizzle-kit migrate --config=drizzle.config.mjs",
+    "db:studio": "drizzle-kit studio --config=drizzle.config.mjs",
+    "infra:up": "docker compose up -d",
+    "infra:down": "docker compose down",
+    "check": "node --check src/app.mjs && node --check src/config.mjs && node --check src/redis.mjs && node --check src/db/schema.mjs && node --check src/db/client.mjs && node --check src/modules/scan/providers.mjs && node --check src/modules/scan/portals-source.mjs && node --check src/modules/scan/filter.mjs && node --check src/modules/scan/jobs-repo.mjs && node --check src/modules/scan/run-scan.mjs && node --check src/modules/scan/routes.mjs && node --check src/modules/scan/index.mjs && node --check src/modules/liveness/check.mjs && node --check src/modules/liveness/routes.mjs && node --check src/modules/liveness/index.mjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.57.0",
+    "@fastify/cors": "^10.0.0",
+    "bullmq": "^5.34.0",
+    "dotenv": "^17.0.0",
+    "drizzle-orm": "^0.45.2",
+    "fastify": "^5.2.0",
+    "ioredis": "^5.4.0",
+    "js-yaml": "^4.1.0",
+    "postgres": "^3.4.5",
+    "zod": "^3.24.0"
+  },
+  "devDependencies": {
+    "drizzle-kit": "^0.31.0",
+    "pino-pretty": "^13.0.0"
+  }
+}

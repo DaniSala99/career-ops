@@ -1,0 +1,230 @@
+import {
+  pgTable,
+  pgEnum,
+  uuid,
+  text,
+  varchar,
+  timestamp,
+  numeric,
+  integer,
+  jsonb,
+  boolean,
+  uniqueIndex,
+  index,
+} from 'drizzle-orm/pg-core';
+import { relations } from 'drizzle-orm';
+
+// Canonical states — mirrors templates/states.yml one-to-one.
+// Keep in sync by hand: states.yml is the upstream source of truth,
+// this enum is the DB-level constraint for the multi-user tracker.
+export const applicationStatusEnum = pgEnum('application_status', [
+  'evaluated',
+  'applied',
+  'responded',
+  'interview',
+  'offer',
+  'rejected',
+  'discarded',
+  'skip',
+  'hired',
+]);
+
+// Mirrors config/profile.yml → spend_tier.
+export const spendTierEnum = pgEnum('spend_tier', ['economy', 'standard', 'premium']);
+
+// Fase 5 — classificazione del processo di application.
+export const applyModeEnum = pgEnum('apply_mode', ['auto', 'assisted', 'manual']);
+
+export const swipeDirectionEnum = pgEnum('swipe_direction', ['left', 'right', 'up', 'save']);
+
+export const cvFormatEnum = pgEnum('cv_format', ['markdown', 'latex', 'html', 'pdf_uploaded']);
+
+// ── users ────────────────────────────────────────────────────────────────
+export const users = pgTable('users', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  email: varchar('email', { length: 320 }).notNull(),
+  timezone: varchar('timezone', { length: 64 }).notNull().default('UTC'),
+  spendTier: spendTierEnum('spend_tier').notNull().default('standard'),
+  digestHour: integer('digest_hour').notNull().default(8), // local hour, 0-23
+  digestEnabled: boolean('digest_enabled').notNull().default(true),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  emailUnique: uniqueIndex('users_email_unique').on(t.email),
+}));
+
+// ── search_profiles ──────────────────────────────────────────────────────
+// The per-user equivalent of portals.yml + config/profile.yml + modes/_profile.md.
+export const searchProfiles = pgTable('search_profiles', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  titles: jsonb('titles').notNull().default([]), // string[]
+  titleAliases: jsonb('title_aliases').notNull().default([]), // string[] from `titles` mode
+  locations: jsonb('locations').notNull().default([]), // string[]
+  remotePolicy: varchar('remote_policy', { length: 32 }).notNull().default('remote_only'),
+  salaryMin: numeric('salary_min'),
+  salaryCurrency: varchar('salary_currency', { length: 8 }).default('EUR'),
+  companyBlacklist: jsonb('company_blacklist').notNull().default([]), // string[]
+  dealBreakers: jsonb('deal_breakers').notNull().default([]), // string[]
+  archetype: text('archetype'), // narrative blob, mirrors modes/_profile.md content
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  userIdx: index('search_profiles_user_idx').on(t.userId),
+}));
+
+// ── jobs ─────────────────────────────────────────────────────────────────
+// Global table: the same posting is the same row for every user (D1).
+// fingerprint mirrors fingerprint-core.mjs's dedup logic from scan-history.tsv.
+export const jobs = pgTable('jobs', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  fingerprint: varchar('fingerprint', { length: 128 }).notNull(),
+  provider: varchar('provider', { length: 64 }).notNull(), // matches providers/*.mjs module name
+  company: text('company').notNull(),
+  title: text('title').notNull(),
+  location: text('location'),
+  remote: boolean('remote'),
+  url: text('url').notNull(),
+  descriptionRaw: text('description_raw'),
+  postedAt: timestamp('posted_at', { withTimezone: true }),
+  firstSeenAt: timestamp('first_seen_at', { withTimezone: true }).notNull().defaultNow(),
+  lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).notNull().defaultNow(),
+  isLive: boolean('is_live').notNull().default(true), // check-liveness.mjs result
+  livenessCheckedAt: timestamp('liveness_checked_at', { withTimezone: true }),
+  legitimacyTier: varchar('legitimacy_tier', { length: 32 }), // Block G verdict
+}, (t) => ({
+  // Identity/dedup key is the URL, not the fingerprint: fingerprintText()
+  // returns '' for any posting whose description is too short to shingle
+  // (see fingerprint-core.mjs — "no body, no signal, no false positives"),
+  // which most provider list endpoints hit (they return metadata, not the
+  // full JD body). A unique index on fingerprint would collide across every
+  // such job. fingerprint stays a plain indexed column used only for
+  // cross-listing detection (findCrossListings), never as the identity key.
+  urlUnique: uniqueIndex('jobs_url_unique').on(t.url),
+  fingerprintIdx: index('jobs_fingerprint_idx').on(t.fingerprint),
+  companyIdx: index('jobs_company_idx').on(t.company),
+}));
+
+// ── evaluations ──────────────────────────────────────────────────────────
+// Per-user (score depends on the user's CV). Equivalent of reports/{NNN}-*.md,
+// with the "## Machine Summary" YAML block promoted to real columns.
+export const evaluations = pgTable('evaluations', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  jobId: uuid('job_id').notNull().references(() => jobs.id, { onDelete: 'cascade' }),
+  score: numeric('score', { precision: 2, scale: 1 }), // 1.0–5.0
+  scoreBreakdown: jsonb('score_breakdown'), // per-block A-G detail
+  reportMarkdown: text('report_markdown'), // rendered report, mirrors reports/*.md
+  model: varchar('model', { length: 128 }), // which model produced this pass
+  tier: spendTierEnum('tier').notNull().default('economy'),
+  costUsd: numeric('cost_usd', { precision: 10, scale: 6 }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  userJobIdx: uniqueIndex('evaluations_user_job_unique').on(t.userId, t.jobId),
+}));
+
+// ── swipes ───────────────────────────────────────────────────────────────
+// Every discovery decision — feeds the ranking feedback loop (roadmap Fase 4.3).
+export const swipes = pgTable('swipes', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  jobId: uuid('job_id').notNull().references(() => jobs.id, { onDelete: 'cascade' }),
+  direction: swipeDirectionEnum('direction').notNull(),
+  reason: text('reason'), // optional, occasionally prompted ("too junior? location?")
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  userJobIdx: index('swipes_user_job_idx').on(t.userId, t.jobId),
+}));
+
+// ── documents ────────────────────────────────────────────────────────────
+// The canonical CV lives as markdown (baseCv, format='markdown', applicationId=null);
+// tailored per-application copies are separate rows. See DECISIONS.md / ROADMAP Fase 6.
+export const documents = pgTable('documents', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  applicationId: uuid('application_id'), // null = canonical/base document, not tailored
+  kind: varchar('kind', { length: 32 }).notNull(), // 'cv' | 'cover_letter'
+  format: cvFormatEnum('format').notNull(),
+  content: text('content'), // markdown or .tex source; null for pdf_uploaded
+  fileUrl: text('file_url'), // storage pointer for rendered/uploaded PDFs
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  userIdx: index('documents_user_idx').on(t.userId),
+  applicationIdx: index('documents_application_idx').on(t.applicationId),
+}));
+
+// ── applications ─────────────────────────────────────────────────────────
+// The tracker. Mirrors data/applications.md rows, status constrained to
+// applicationStatusEnum (== templates/states.yml). See set-status.mjs for
+// the transition guards this table must eventually enforce at the API layer.
+export const applications = pgTable('applications', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  jobId: uuid('job_id').notNull().references(() => jobs.id, { onDelete: 'cascade' }),
+  evaluationId: uuid('evaluation_id').references(() => evaluations.id),
+  status: applicationStatusEnum('status').notNull().default('evaluated'),
+  appliedAt: timestamp('applied_at', { withTimezone: true }),
+  via: varchar('via', { length: 128 }), // agency/recruiter tag, mirrors tracker's via= field
+  notes: text('notes'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  userJobUnique: uniqueIndex('applications_user_job_unique').on(t.userId, t.jobId),
+  userStatusIdx: index('applications_user_status_idx').on(t.userId, t.status),
+}));
+
+// ── apply_analyses ───────────────────────────────────────────────────────
+// Fase 5 output: can this application be submitted with one click, or not?
+export const applyAnalyses = pgTable('apply_analyses', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  jobId: uuid('job_id').notNull().references(() => jobs.id, { onDelete: 'cascade' }),
+  mode: applyModeEnum('mode').notNull(),
+  atsVendor: varchar('ats_vendor', { length: 64 }), // greenhouse | lever | ashby | workday | ...
+  formInventory: jsonb('form_inventory'), // field list from the Playwright inspection pass
+  hasCaptcha: boolean('has_captcha').notNull().default(false),
+  requiresLogin: boolean('requires_login').notNull().default(false),
+  analyzedAt: timestamp('analyzed_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  jobIdx: uniqueIndex('apply_analyses_job_unique').on(t.jobId),
+}));
+
+// ── email_events ─────────────────────────────────────────────────────────
+// Outbound digests and inbound recruiter replies (reply-watch.mjs equivalent).
+export const emailEvents = pgTable('email_events', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  direction: varchar('direction', { length: 16 }).notNull(), // 'outbound' | 'inbound'
+  kind: varchar('kind', { length: 32 }).notNull(), // 'digest' | 'reply' | 'followup'
+  applicationId: uuid('application_id').references(() => applications.id),
+  subject: text('subject'),
+  body: text('body'),
+  classifiedAs: varchar('classified_as', { length: 64 }), // reply-watch classification result
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  userIdx: index('email_events_user_idx').on(t.userId),
+}));
+
+// ── relations (for Drizzle's relational query API) ───────────────────────
+export const usersRelations = relations(users, ({ many }) => ({
+  searchProfiles: many(searchProfiles),
+  evaluations: many(evaluations),
+  swipes: many(swipes),
+  documents: many(documents),
+  applications: many(applications),
+  emailEvents: many(emailEvents),
+}));
+
+export const jobsRelations = relations(jobs, ({ many }) => ({
+  evaluations: many(evaluations),
+  swipes: many(swipes),
+  applications: many(applications),
+}));
+
+export const applicationsRelations = relations(applications, ({ one, many }) => ({
+  user: one(users, { fields: [applications.userId], references: [users.id] }),
+  job: one(jobs, { fields: [applications.jobId], references: [jobs.id] }),
+  evaluation: one(evaluations, { fields: [applications.evaluationId], references: [evaluations.id] }),
+  documents: many(documents),
+  emailEvents: many(emailEvents),
+}));
