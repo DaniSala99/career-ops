@@ -12,6 +12,7 @@ import searchProfilesRoutes from './modules/search-profiles/routes.mjs';
 import swipesRoutes from './modules/swipes/routes.mjs';
 import swipeActionsRoutes from './modules/swipes/actions-routes.mjs';
 import emailEventsRoutes from './modules/email-events/routes.mjs';
+import applicationsRoutes from './modules/applications/routes.mjs';
 
 export function buildApp() {
   const app = Fastify({
@@ -57,8 +58,7 @@ export function buildApp() {
   app.register(swipesRoutes, { prefix: '/swipes' });
   app.register(swipeActionsRoutes, { prefix: '/digest-actions' }); // public — token-gated, see actions-routes.mjs
   app.register(emailEventsRoutes, { prefix: '/email-events' });
-  // Fase 1+ mount points — modules are added as they're built, not before.
-  // app.register(import('./modules/track/routes.mjs'), { prefix: '/applications' });
+  app.register(applicationsRoutes, { prefix: '/applications' });
 
   app.addHook('onClose', async () => {
     await Promise.all([closeDatabaseConnection(), closeRedisConnection()]);

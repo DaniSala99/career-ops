@@ -1,15 +1,19 @@
 # career-ops server
 
 Backend multi-utente del servizio "job swipe" costruito sopra il motore di
-[career-ops](../AGENTS.md). Vedi [ROADMAP-APP.md](../ROADMAP-APP.md) per il piano completo
-e [DECISIONS.md](DECISIONS.md) per le scelte architetturali già prese (§1 della roadmap).
+[career-ops](../AGENTS.md). Vedi [ROADMAP-APP.md](../ROADMAP-APP.md) per il piano originale,
+[ROADMAP-APP-V2.md](../ROADMAP-APP-V2.md) per l'audit aggiornato (stato per fase, dubbi aperti,
+prossimi passi) e [DECISIONS.md](DECISIONS.md) per le scelte architetturali già prese.
 
 La **Fase 1** (backend + database + autenticazione + scan/liveness/evaluate/search-profiles) e la
 **Fase 2** (`modules/pipeline` — scheduler giornaliero automatico) sono complete. La **Fase 3**
 (+ 3b) è ora implementata sopra: digest giornaliero via email (Resend + MJML) con link one-click
 "mi interessa/scarta" firmati, una route minima di swipe (necessaria perché quei link scrivano
 da qualche parte), e ingestione/classificazione delle risposte via Gmail OAuth (opzionale, per
-utente). Swipe UI completa e tracking application (Fase 4/8) restano i prossimi passi.
+utente). Il tracker (`modules/applications`, Fase 8) è ora implementato sopra, e i suoi due
+consumer sono collegati: il digest include contenuti "follow-up in scadenza"/"risposte ricevute",
+e l'ingestione Gmail abbina le risposte a un'application tracciata. Swipe UI completa (Fase 4)
+resta il prossimo passo più grande.
 
 **Testato end-to-end su infrastruttura Docker reale** (Postgres 17 + Redis 7, non mock): `/health`
 verde, migration applicate, uno scan reale su 100 aziende ha scritto **5282 offerte** in Postgres,
@@ -100,7 +104,8 @@ server/
         ├── mail/         digest Resend+MJML + link firmati (Fase 3) — vedi sotto
         ├── swipes/       route minima di swipe + azione one-click — vedi sotto
         ├── gmail/         ingestione/classificazione risposte (Fase 3b) — vedi sotto
-        └── email-events/ log condiviso digest inviati + risposte classificate — vedi sotto
+        ├── email-events/ log condiviso digest inviati + risposte classificate — vedi sotto
+        └── applications/ il tracker (Fase 8) — vedi sotto
 ```
 
 ## Moduli collegati
@@ -194,6 +199,16 @@ effort alto) solo se lo score provvisorio raggiunge `EVAL_PREMIUM_SCORE_THRESHOL
 Il risultato — report completo + score + modello + tier + costo stimato in USD — viene scritto
 in `evaluations` con upsert su `(user_id, job_id)`. Protetta da `requireAuth` (vedi sopra):
 `userId` viene dalla sessione, non dal body.
+
+**Colonna morta, scoperta costruendo `swipe-web/`'s vista di dettaglio (Fase 4):**
+`evaluations.score_breakdown` (jsonb, "per-block A-G detail" nel commento di `schema.mjs`) è
+accettata da `upsertEvaluation` ma **nessuno la valorizza mai** — `run-evaluate.mjs` non la passa
+mai a `upsertEvaluation`, e `parse-summary.mjs` estrae solo i campi del trailer
+`---SCORE_SUMMARY---` (company/role/score/archetype/legitimacy), non un breakdown strutturato
+per blocco. È `null` su ogni riga. `swipe-web/`'s vista di dettaglio (tap-to-flip) mostra invece
+`reportMarkdown` (il testo completo del report, con il trailer rimosso lato client) — vedi
+`swipe-web/README.md`. Decisione da prendere in una prossima sessione backend: o si inizia a
+estrarre/scrivere un breakdown strutturato per blocco, o la colonna va rimossa come peso morto.
 
 ```bash
 curl -b session.txt -X POST http://localhost:3000/evaluate/<job-uuid> \
@@ -345,17 +360,34 @@ digest; un flag, nessuna colonna nuova).
   (`SWIPE_LINK_TTL_HOURS`, default 168h); "monouso" in pratica viene dall'idempotenza della
   creazione dello swipe (ricliccare un link vecchio non duplica, non erroa), non da una tabella
   di token-usati a parte.
-- `send-digest.mjs` — `sendDailyDigest(userId)`: `listTopEvaluations` (già in `modules/evaluate`,
-  Fase 2) → skip silenzioso se vuoto (non ha senso mandare un digest vuoto) → render → invio →
+- `send-digest.mjs` — `sendDailyDigest(userId)` assembla tre fonti: `listTopEvaluations` (già in
+  `modules/evaluate`, Fase 2), `listApplicationsAwaitingFollowup` (`modules/applications`, Fase 8
+  — vedi sotto) e `listMatchedRepliesSince` (`modules/email-events`, ancorata a
+  `getLastDigestSentAt` così niente viene mostrato due volte tra un digest e il successivo, con
+  fallback a `REPLY_LOOKBACK_DAYS` se l'utente non ha mai ricevuto un digest). Skip silenzioso solo
+  se **tutte e tre** sono vuote (non ha senso mandare un digest vuoto) → render → invio →
   `recordEmailEvent` (solo se l'invio è riuscito — un fallimento non scrive mai un evento falso).
+  Il subject si compone dinamicamente dalle sezioni effettivamente presenti (`"3 nuove offerte · 1
+  follow-up in scadenza — career-ops"`), mai un conteggio fisso a zero.
 - `swipes/repo.mjs` + `routes.mjs` — `POST /swipes` (`{jobId, direction, reason?}`,
   `requireAuth`) idempotente su `(userId, jobId)`, `GET /swipes`. Route minima costruita ora
   perché i link one-click del digest non avrebbero altrimenti dove scrivere — lo swipe-stack
-  completo resta Fase 4.
+  completo resta Fase 4. **Uno swipe destra/su ora crea anche un'application tracciata**
+  (`createApplication`, `modules/applications`), centralizzato dentro `createSwipe` stesso —
+  vedi il commento in `repo.mjs` e `DECISIONS.md` D5 per il perché (chiudeva un'inconsistenza:
+  vedi sotto). Non gira mai sul percorso idempotente-di-ritorno: la direzione di uno swipe non
+  cambia mai dopo il fatto, quindi se un'application andava creata lo era già, la prima volta.
+  `POST /swipes` include `application` nella risposta solo quando ne è stata appena creata una.
 - `swipes/actions-routes.mjs` — `GET /digest-actions/swipe?token=...`, **non** dietro
   `requireAuth` (un client di posta non ha un cookie di sessione — il token firmato È
   l'autenticazione). Torna una pagina HTML minima (è un link cliccato da un umano, non un
-  consumer di API).
+  consumer di API). Chiamando lo stesso `createSwipe` di sopra, **ora crea l'application
+  tracciata anche da qui** — chiude l'inconsistenza scoperta durante il primo giro di sviluppo
+  di `swipe-web/` (Fase 4): prima "mi interessa" dall'app e "❤️ Mi interessa" nella mail
+  producevano due stati finali diversi (uno tracciava, l'altro no) perché quella logica viveva
+  solo nel frontend invece che qui. `swipe-web/`'s `SwipePage.tsx` non chiama più `POST
+  /applications` separatamente — si appoggia a questo comportamento server-side (vedi
+  `swipe-web/README.md`).
 
 **Verificato end-to-end in questo ambiente** contro Postgres reale: ciclo swipe completo
 (create → idempotenza sul reclick → list → 401 senza auth), link firmato reale creato e
@@ -367,19 +399,43 @@ isolamento sia come passo finale di una run reale della pipeline (`errors[]` cat
 fallimento, il job resta `completed`). `GET /email-events` conferma nessun evento scritto quando
 l'invio fallisce.
 
+**Centralizzazione swipe→application, verificata end-to-end contro Postgres reale su entrambi i
+percorsi:** `POST /swipes` con `direction: "right"` su un job reale ha creato lo swipe **e**
+un'application (`status: "evaluated"`), con la riga `application` inclusa nella risposta; un
+token firmato reale per un secondo job, consumato via `GET /digest-actions/swipe?token=...`
+(stesso percorso di un click reale nella mail), ha creato l'application anche da lì, senza
+cookie di sessione — provando che i due client ora condividono lo stesso comportamento invece
+di doverlo replicare ciascuno per conto proprio; uno swipe `direction: "left"` su un terzo job
+non ha creato nulla in `applications`, confermando che il comportamento resta condizionato alla
+direzione come previsto.
+
+**Contenuti Fase 8 (follow-up + risposte), verificati separatamente contro Postgres reale:**
+un'application reale portata a `applied` con `appliedAt` retrodatato di 10 giorni è stata
+correttamente restituita da `listApplicationsAwaitingFollowup`; una riga `email_events` inserita a
+mano con `application_id` valorizzato è stata correttamente restituita da
+`listMatchedRepliesSince`; `renderDigestHtml` con entrambi i contenuti ha prodotto le sezioni
+"Follow-up in scadenza" e "Risposte ricevute" con azienda/ruolo/classificazione corretti;
+`sendDailyDigest` chiamato direttamente su questi dati ha raggiunto lo stesso confine reale di
+Resend (`validation_error — API key is invalid`) di prima — la nuova composizione a tre fonti non
+ha introdotto un percorso diverso da quello già verificato.
+
 ### `modules/gmail` (+ `socialProviders.google` in `auth.mjs`) — Fase 3b (opzionale)
 
 Ingestione e classificazione delle risposte recruiter via Gmail, riusando `classifyReply(cand)`
 da `../../../../reply-matcher.mjs` (funzione pura, `cand = {from, subject, body_snippet, signal}`,
 zero I/O su file — confermato leggendo il sorgente, non assunto).
 
-**Limite reale scoperto durante la progettazione, non nascosto:** `invite-match.mjs` e
-`followup-cadence.mjs` (le altre due parti logiche di `reply-watch.mjs` nel CLI) hanno bisogno
-di righe del tracker (`applications`) per fare qualcosa di utile, e in questo server **non esiste
-ancora nessuna API per la tabella `applications`** (è territorio Fase 8 della roadmap, mai
-costruito qui). Questo modulo quindi **classifica e registra** le risposte (`email_events`,
-`applicationId` resta sempre `null`) ma **non le abbina** a un'application tracciata — metà del
-valore di `reply-watch.mjs` non ha ancora dati con cui lavorare.
+**Ora abbina anche le risposte a un'application tracciata**, sfruttando `modules/applications`
+(Fase 8, vedi sotto): `ingest.mjs` carica `listApplicationsWithJobs(userId)` e passa
+`{num, company, role, notes}` per ciascuna al matcher `matchCandidates(candidates, apps,
+followups)` — la stessa funzione che il CLI usa in `reply-watch.mjs`, riusata pari pari da
+`../../../../reply-matcher.mjs` — con `num` valorizzato all'uuid reale dell'application, così un
+match torna direttamente scrivibile in `email_events.applicationId` senza un secondo lookup.
+`followups` resta `[]`: questo server non ha un equivalente di `data/follow-ups.md`, quindi il
+segnale "dominio del contatto" di `getAppDomains()` non scatta mai — i segnali su nome azienda,
+titolo ruolo e dominio-aziendale-indovinato restano attivi. `application_num` è `null` quando
+`matchCandidates` giudica il match ambiguo o assente: questo modulo non aggiunge una soglia più
+severa sopra quella decisione, la eredita così com'è.
 
 - `auth.mjs` — `socialProviders.google` registrato **solo** quando `GOOGLE_CLIENT_ID`/
   `GOOGLE_CLIENT_SECRET` sono impostate (stesso pattern opzionale di `ANTHROPIC_API_KEY`/
@@ -412,7 +468,83 @@ better-auth costruisce la richiesta OAuth reale, non solo che la config è prese
 `bootstrapSchedulers()` per `gmail-ingest` verificato in entrambi gli stati con un account Google
 fittizio inserito e poi rimosso da Postgres reale; `ingestGmailReplies` fallisce in modo pulito e
 descrittivo quando il token non è utilizzabile, senza crashare il job. Il vero fetch/classify di
-messaggi Gmail resta non verificabile finché l'utente non fa il proprio setup OAuth Google Cloud.
+messaggi Gmail resta non verificabile finché l'utente non fa il proprio setup OAuth Google Cloud —
+stesso limite di prima, non aggravato dal matching: il **matching stesso** è stato verificato dal
+vivo contro Postgres reale con un'application tracciata reale (company "Anthropic", ruolo reale
+dallo scan) e un candidato email fabbricato (`from: recruiting@anthropic.com`, oggetto e corpo
+plausibili) — `matchCandidates` ha restituito `confidence: "high"` con l'uuid corretto
+dell'application come `application_num`, e `classifyReply` sullo stesso candidato ha classificato
+correttamente `"Interview"`. Solo il *fetch* reale da Gmail resta dietro il confine OAuth non
+raggiungibile qui — la logica che lo consuma è verificata.
+
+### `modules/applications` — Fase 8
+
+Il tracker: l'equivalente per-utente di `data/applications.md`, CRUD completo su `applications`
+(`POST`/`GET`/`GET :id`/`PATCH :id`/`DELETE :id`), protetto da `requireAuth`, ogni query scoperta
+su `(id, userId)` insieme come `search-profiles` — un'application di un altro utente dà **404**,
+identico a un id inesistente.
+
+- **Create idempotente, non un errore di duplicato:** un secondo `POST` con lo stesso `jobId`
+  per lo stesso utente non inserisce una riga duplicata (bloccato da
+  `applications_user_job_unique`) — ritorna la riga esistente con `200` invece di un `409`,
+  stesso pattern di `swipes/repo.mjs` e diretta applicazione della regola già scritta in
+  AGENTS.md: *"NEVER create new entries in applications.md if company+role already exists —
+  update the existing entry."*
+- **`jobId` deve esistere:** verificato con `getJobById` (`modules/scan/jobs-repo.mjs`, invariato)
+  prima dell'insert — `404` altrimenti, stesso stile di errore di `modules/evaluate`.
+- **Nessuna macchina a stati sulle transizioni:** `set-status.mjs` (il CLI) valida solo che lo
+  stato sia uno di quelli canonici in `templates/states.yml` — non impedisce alcuna transizione
+  specifica. Questa API non inventa un vincolo più stretto di quello che il CLI ha mai imposto.
+- **`appliedAt` si auto-stampa** quando una `PATCH` fa transitare `status` **verso** `'applied'`
+  (non su una riconferma dello stesso stato) e il chiamante non l'ha passato esplicitamente — e la
+  risposta include `followupSeedCandidate: true` esattamente in quel caso, stesso nome/stesso
+  hook-point del commento in `set-status.mjs` ("the hook point for seeding data/follow-ups.md").
+  Non c'è ancora nulla che consumi quel segnale (`followup-cadence.mjs` non è stato portato nel
+  server) — è un gancio onesto, non una funzionalità completa.
+- **`GET /` e `GET /:id` tornano `{application, job}`, non la riga nuda:** una vista tracker non ha
+  uso per un `jobId` senza il job a cui punta (company/title/url) — stesso motivo di
+  `listApplicationsWithJobs` in `modules/gmail`. `POST`/`PATCH`/`DELETE` restano sulla riga piatta
+  (agiscono sull'application stessa, non su una vista di lettura) — un command result e un read
+  model non devono avere per forza la stessa forma.
+
+```bash
+curl -b session.txt -X POST http://localhost:3000/applications \
+  -H 'content-type: application/json' -d '{"jobId": "<job-uuid>"}'
+# 201 la prima volta, 200 (stessa riga) su un secondo POST con lo stesso jobId — riga piatta
+
+curl -b session.txt -X PATCH http://localhost:3000/applications/<id> \
+  -H 'content-type: application/json' -d '{"status": "applied", "via": "Hays"}'
+# appliedAt stampato automaticamente + "followupSeedCandidate": true nella risposta — riga piatta
+
+curl -b session.txt "http://localhost:3000/applications?status=applied"   # [{application, job}, ...]
+curl -b session.txt http://localhost:3000/applications/<id>               # {application, job}
+curl -b session.txt -X DELETE http://localhost:3000/applications/<id>
+```
+
+**Verificato end-to-end in questo ambiente** contro Postgres reale: create → create idempotente
+(200, stessa riga) → get (`{application, job}`) → patch a `applied` (appliedAt auto-stampato +
+`followupSeedCandidate` solo sulla transizione reale, non su una riconferma) → filtro `?status=`
+→ validazione (`400` su uno stato non canonico nel filtro, `400` su un campo sconosciuto nel body
+via `.strict()`, `404` su un `jobId` inventato in create) → isolamento cross-utente con due utenti
+reali (get dell'altro utente → `404`, lista del secondo utente vuota) → delete → `404` dopo il
+delete.
+
+**I due consumer che questa API sblocca sono ora collegati:** il digest (`modules/mail`) include
+contenuti "follow-up in scadenza" via `listApplicationsAwaitingFollowup` e "risposte ricevute" via
+`listMatchedRepliesSince` (vedi sezione `modules/mail` sopra), e `modules/gmail`'s `ingest.mjs`
+abbina le risposte classificate a una riga qui tramite `listApplicationsWithJobs` +
+`matchCandidates` (vedi sezione `modules/gmail` sopra) invece di lasciare `applicationId` sempre
+`null`.
+
+**Semplificazione dichiarata:** `listApplicationsAwaitingFollowup` non è un porting di
+`followup-cadence.mjs` — quello script CLI ricorda anche *quanti* follow-up sono già stati mandati
+(via `data/follow-ups.md`) per distinguere un primo sollecito da uno successivo; questo schema non
+ha ancora una tabella di storico follow-up, quindi ogni chiamata rispunta la stessa application
+"in scadenza" finché lo stato non cambia, senza ricordare cosa è già stato suggerito. Una
+"variazioni di stato" vera e propria (un feed di transizioni di stato, non solo di risposte) resta
+fuori: senza una tabella di audit sulle transizioni, distinguere "lo stato è cambiato" da "è stata
+solo modificata una nota" non è affidabile — si è scelto di non inventare un segnale che rischia
+di fuorviare, stessa filosofia conservativa di liveness/evaluate in questo progetto.
 
 ## Schema del database
 
@@ -427,7 +559,7 @@ Tabelle principali (dettagli e motivazioni nei commenti di `src/db/schema.mjs`):
 | `evaluations` | sì | `reports/{NNN}-*.md` (+ il blocco `## Machine Summary`) |
 | `swipes` | sì | route minima in `modules/swipes` (Fase 3); stack completo resta Fase 4 |
 | `documents` | sì | `cv.md` / CV in LaTeX o HTML tailorizzati / PDF caricati |
-| `applications` | sì | `data/applications.md` — **nessuna API ancora** (Fase 8); vedi `modules/gmail` |
+| `applications` | sì | `data/applications.md` — CRUD in `modules/applications` (Fase 8); vedi `modules/gmail` |
 | `apply_analyses` | no (per job) | nuovo — output del classificatore auto/assistito/manuale (Fase 5) |
 | `email_events` | sì | digest inviati + risposte classificate — `modules/mail` + `modules/gmail` (Fase 3/3b) |
 
@@ -458,21 +590,27 @@ route reale sopra queste tabelle.
       `modules/swipes`). Verificato end-to-end contro Postgres reale e l'endpoint reale di Resend
       (`validation_error — API key is invalid`, nessuna chiave reale nell'ambiente di build);
       durante la verifica corretto un bug reale (l'export di `mjml` è async dalla v5, non più
-      sincrono). Mancano ancora: dominio con SPF/DKIM/DMARC verificato (setup account, non codice),
-      contenuti "follow-up in scadenza"/"variazioni di stato" nel digest (bloccati sulla stessa
-      mancanza di API `applications` di Fase 8).
+      sincrono). Ora include anche contenuti "follow-up in scadenza"/"risposte ricevute" (Fase 8,
+      vedi sotto). Manca ancora: dominio con SPF/DKIM/DMARC verificato (setup account, non codice).
 - [x] Ingestione risposte via Gmail OAuth (Fase 3b, opzionale — `modules/gmail`,
-      `socialProviders.google` in `auth.mjs`). Classifica e registra le risposte
-      (`email_events`), **non** le abbina a un'application tracciata — non esiste ancora un'API
-      per `applications` (Fase 8). Verificato fino al confine di un vero URL OAuth
-      `accounts.google.com`; il fetch/classify reale di messaggi Gmail richiede un client OAuth
-      Google Cloud vero (setup dell'utente, non creabile in questo ambiente).
+      `socialProviders.google` in `auth.mjs`). Classifica **e ora abbina** le risposte a
+      un'application tracciata (`modules/applications`, Fase 8 — vedi sotto), verificato dal vivo
+      contro Postgres reale (`confidence: "high"`, uuid corretto). Verificato fino al confine di un
+      vero URL OAuth `accounts.google.com`; il fetch/classify reale di messaggi Gmail richiede un
+      client OAuth Google Cloud vero (setup dell'utente, non creabile in questo ambiente) — questo
+      limite resta, non aggravato dal matching (la logica di matching stessa è verificata).
 - [ ] Fallback Playwright per la liveness quando l'API ATS è inconclusiva (`uncertain`)
 - [ ] Modulo `evaluate` verificato solo a livello di sintassi/wiring, non con una vera chiamata
       Anthropic (nessuna `ANTHROPIC_API_KEY` nell'ambiente di build) — vedi `modules/evaluate` e
       `modules/pipeline` sopra per come verificarla in locale
-- [ ] API per `applications` (Fase 8) — sblocca sia i contenuti mancanti del digest sia
-      l'abbinamento delle risposte Gmail a un'application tracciata
+- [x] API per `applications` (Fase 8 — `modules/applications`, CRUD completo + auto-stamp di
+      `appliedAt`/`followupSeedCandidate` sulla transizione a `applied`). Verificato end-to-end
+      contro Postgres reale (create idempotente, isolamento cross-utente, validazione, delete).
+      **I due consumer che questa API sblocca sono ora collegati:** contenuti "follow-up in
+      scadenza"/"risposte ricevute" nel digest (`modules/mail`) e l'abbinamento delle risposte
+      Gmail (`modules/gmail`) a una riga qui. Semplificazioni dichiarate: nessuno storico dei
+      follow-up già inviati (vedi sezione `modules/applications` sopra), e un vero feed di
+      "variazioni di stato" resta fuori (nessuna tabella di audit sulle transizioni ancora).
 - [ ] Tutto il resto oltre la Fase 3: vedi [ROADMAP-APP.md](../ROADMAP-APP.md)
 
 ## Vulnerabilità note (npm audit)

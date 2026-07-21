@@ -30,6 +30,8 @@ const schema = z.object({
   DIGEST_FROM_EMAIL: z.string().default('career-ops <digest@career-ops.local>'),
   DIGEST_LIMIT: z.coerce.number().int().positive().max(50).default(5),
   SWIPE_LINK_TTL_HOURS: z.coerce.number().positive().default(168), // 7 days
+  FOLLOWUP_DUE_DAYS: z.coerce.number().int().positive().default(7), // mirrors followup-cadence.mjs's applied_first default
+  REPLY_LOOKBACK_DAYS: z.coerce.number().int().positive().default(7), // fallback window when the user has never had a digest
 
   GOOGLE_CLIENT_ID: z.string().min(1).optional(),
   GOOGLE_CLIENT_SECRET: z.string().min(1).optional(),
@@ -85,6 +87,8 @@ export const config = {
     fromEmail: parsed.data.DIGEST_FROM_EMAIL,
     digestLimit: parsed.data.DIGEST_LIMIT,
     swipeLinkTtlHours: parsed.data.SWIPE_LINK_TTL_HOURS,
+    followupDueDays: parsed.data.FOLLOWUP_DUE_DAYS,
+    replyLookbackDays: parsed.data.REPLY_LOOKBACK_DAYS,
   },
 
   google: {

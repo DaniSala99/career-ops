@@ -1,0 +1,4 @@
+# Local dev artifacts specific to server/ — see README.md's curl examples
+# (seed-dev-user.mjs prints `curl -c dev-session.txt ...`, a cookie jar for
+# manual session testing, never meant to be committed).
+*-session.txt

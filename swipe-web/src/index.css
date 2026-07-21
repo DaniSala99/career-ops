@@ -1,0 +1,231 @@
+:root {
+  --bg: #f4f4f5;
+  --card-bg: #ffffff;
+  --text: #1a1a1a;
+  --text-muted: #6b6b6b;
+  --border: #e2e2e5;
+  --like: #27ae60;
+  --nope: #c0392b;
+  --super: #2980b9;
+  font: 16px/1.5 system-ui, 'Segoe UI', Roboto, sans-serif;
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #17181c;
+    --card-bg: #24262b;
+    --text: #f0f0f0;
+    --text-muted: #a0a0a0;
+    --border: #35373d;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+}
+
+#root {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.app-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--border);
+}
+
+.app-header h1 { font-size: 1.1rem; margin: 0; }
+
+.app-nav { display: flex; gap: 8px; }
+.app-nav button {
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 14px;
+  color: var(--text);
+  cursor: pointer;
+}
+.app-nav button.active { background: var(--text); color: var(--bg); }
+
+.app-main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 24px 16px;
+  max-width: 720px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+/* ── swipe deck ─────────────────────────────────────────────────────── */
+
+.swipe-page {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 24px;
+  width: 100%;
+}
+
+.card-stack {
+  position: relative;
+  width: min(90vw, 380px);
+  height: 520px;
+}
+
+.swipe-card {
+  position: absolute;
+  inset: 0;
+  background: var(--card-bg);
+  border-radius: 16px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  /* Without this, a mousedown-and-move on the card's own text nodes starts a
+     native text selection instead of framer-motion's drag — confirmed via a
+     real Playwright mouse-drag test, not a hypothetical: the card never moved
+     and the title text came back highlighted instead. */
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: grab;
+  touch-action: none;
+}
+
+.card-front, .card-back {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0; /* let .card-back-body actually shrink and scroll */
+}
+
+.card-score {
+  font-size: 2.5rem;
+  font-weight: 700;
+}
+.card-score span { font-size: 1.2rem; color: var(--text-muted); }
+
+.card-title { margin: 4px 0 0; font-size: 1.3rem; }
+.card-company { color: var(--text-muted); margin: 0; }
+.card-legitimacy { font-size: 0.85rem; color: var(--text-muted); }
+.card-link { margin-top: auto; align-self: flex-start; color: var(--super); }
+.card-tap-hint { font-size: 0.8rem; color: var(--text-muted); text-align: center; margin: 0; }
+
+.card-back-header {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.card-back-body {
+  flex: 1;
+  overflow-y: auto;
+  font-size: 0.85rem;
+  line-height: 1.5;
+}
+.card-back-body :first-child { margin-top: 0; }
+.card-back-body h1, .card-back-body h2, .card-back-body h3 { font-size: 1rem; margin: 12px 0 4px; }
+.card-back-body p { margin: 6px 0; }
+.card-back-body ul, .card-back-body ol { margin: 4px 0; padding-left: 20px; }
+.card-back-body table { border-collapse: collapse; width: 100%; font-size: 0.8rem; }
+.card-back-body th, .card-back-body td { border: 1px solid var(--border); padding: 4px 6px; text-align: left; }
+
+.badge {
+  position: absolute;
+  top: 20px;
+  padding: 6px 12px;
+  border: 3px solid;
+  border-radius: 8px;
+  font-weight: 800;
+  letter-spacing: 1px;
+  transform: rotate(-12deg);
+}
+.badge-like { left: 20px; color: var(--like); border-color: var(--like); }
+.badge-nope { right: 20px; color: var(--nope); border-color: var(--nope); transform: rotate(12deg); }
+.badge-super { left: 50%; transform: translateX(-50%); color: var(--super); border-color: var(--super); top: 8px; }
+
+.swipe-actions {
+  display: flex;
+  gap: 16px;
+}
+.action-btn {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--card-bg);
+  font-size: 1.4rem;
+  cursor: pointer;
+}
+.action-btn.nope { color: var(--nope); }
+.action-btn.like { color: var(--like); }
+.action-btn.super { color: var(--super); }
+
+/* ── tracker ────────────────────────────────────────────────────────── */
+
+.tracker-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.tracker-table th, .tracker-table td {
+  text-align: left;
+  padding: 10px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.tracker-table select {
+  background: var(--card-bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 4px 6px;
+}
+
+/* ── auth ───────────────────────────────────────────────────────────── */
+
+.auth-page {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(90vw, 340px);
+}
+.auth-form input, .auth-form button {
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  font-size: 1rem;
+}
+.auth-form button[type="submit"] {
+  background: var(--text);
+  color: var(--bg);
+  cursor: pointer;
+  border: none;
+}
+.link-btn {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.error { color: var(--nope); }
+.loading, .empty { color: var(--text-muted); text-align: center; }

@@ -15,6 +15,51 @@ function actionUrl(userId, jobId, direction) {
   return `${config.auth.baseUrl}/digest-actions/swipe?token=${encodeURIComponent(token)}`;
 }
 
+function daysSince(date) {
+  return Math.floor((Date.now() - new Date(date).getTime()) / (24 * 60 * 60 * 1000));
+}
+
+// Fase 8 content — plain text, no one-click links: unlike the swipe actions
+// above, "follow-up" and "reply" don't have a signed one-click action defined
+// at the API layer yet (drafting/sending a follow-up email is still a gap,
+// see server/README.md), so these sections are read-only for now.
+function followupSection({ application, job }) {
+  const title = escapeHtml(job.title);
+  const company = escapeHtml(job.company);
+  const applied = daysSince(application.appliedAt);
+
+  return `
+    <mj-section background-color="#fffbea" border-radius="8px" padding="12px">
+      <mj-column>
+        <mj-text font-size="14px" font-weight="bold">${company} — ${title}</mj-text>
+        <mj-text font-size="13px" color="#555555">Candidatura inviata ${applied} giorni fa — considera un follow-up</mj-text>
+      </mj-column>
+    </mj-section>`;
+}
+
+function replySection({ event, job }) {
+  const title = escapeHtml(job.title);
+  const company = escapeHtml(job.company);
+  const classification = escapeHtml(event.classifiedAs || 'Unknown');
+
+  return `
+    <mj-section background-color="#eaf4ff" border-radius="8px" padding="12px">
+      <mj-column>
+        <mj-text font-size="14px" font-weight="bold">${company} — ${title}</mj-text>
+        <mj-text font-size="13px" color="#555555">Nuova risposta ricevuta — classificata come: ${classification}</mj-text>
+      </mj-column>
+    </mj-section>`;
+}
+
+function sectionHeading(text) {
+  return `
+    <mj-section>
+      <mj-column>
+        <mj-text font-size="16px" font-weight="bold" color="#2c3e50">${text}</mj-text>
+      </mj-column>
+    </mj-section>`;
+}
+
 function entrySection({ evaluation, job }, userId) {
   const title = escapeHtml(job.title);
   const company = escapeHtml(job.company);
@@ -41,18 +86,25 @@ function entrySection({ evaluation, job }, userId) {
  * yet (Fase 4) to open, and a dead link would be worse than omitting it.
  *
  * @param {{name: string}} user
- * @param {Array<{evaluation: object, job: object}>} entries - from listTopEvaluations
+ * @param {{entries: Array<{evaluation: object, job: object}>,
+ *   followups?: Array<{application: object, job: object}>,
+ *   replies?: Array<{event: object, application: object, job: object}>}} content
  * @returns {Promise<string>} HTML
  */
-export async function renderDigestHtml(user, entries) {
+export async function renderDigestHtml(user, { entries, followups = [], replies = [] }) {
   const mjml = `
 <mjml>
   <mj-body background-color="#f4f4f4">
     <mj-section>
       <mj-column>
-        <mj-text font-size="20px" font-weight="bold">Ciao ${escapeHtml(user.name)}, ecco le offerte di oggi</mj-text>
+        <mj-text font-size="20px" font-weight="bold">Ciao ${escapeHtml(user.name)}, ecco gli aggiornamenti di oggi</mj-text>
       </mj-column>
     </mj-section>
+    ${replies.length > 0 ? sectionHeading('Risposte ricevute') : ''}
+    ${replies.map((entry) => replySection(entry)).join('\n')}
+    ${followups.length > 0 ? sectionHeading('Follow-up in scadenza') : ''}
+    ${followups.map((entry) => followupSection(entry)).join('\n')}
+    ${entries.length > 0 ? sectionHeading('Nuove offerte') : ''}
     ${entries.map((entry) => entrySection(entry, user.id)).join('\n')}
   </mj-body>
 </mjml>`;
