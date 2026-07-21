@@ -18,8 +18,24 @@ and `server/DECISIONS.md` for the architectural decisions already made.
 2. Treat continuing this roadmap as the default task, unless the user explicitly asks for
    something else (e.g. a normal career-ops evaluation/scan/apply run against their own job
    search — that workflow still works as documented in AGENTS.md).
-3. The next unbuilt piece, per the roadmap, is the `evaluate` module (Anthropic API call with
-   the economy→premium funnel described in ROADMAP-APP.md Fase 2 and server/DECISIONS.md D4).
+3. Fase 1 (`scan`, `liveness`, `evaluate`, `auth`, `search-profiles`), Fase 2 (`server/src/modules/pipeline/`
+   + `server/src/worker.mjs` — the daily BullMQ scheduler), and Fase 3+3b (`server/src/modules/mail/`,
+   `server/src/modules/swipes/`, `server/src/modules/gmail/` — Resend+MJML digest with signed
+   one-click links, a minimal swipe-recording route, and optional per-user Gmail OAuth reply
+   ingestion) are all implemented, wired in, and verified end-to-end against real Postgres +
+   Redis in this environment — including real calls that reached Anthropic's actual API
+   (`401 invalid x-api-key`), Resend's actual API (`validation_error — API key is invalid`), and
+   a real Google OAuth authorize URL from `accounts.google.com`, proving the wiring all the way
+   to each external boundary. None of the three actual external calls (Anthropic, Resend, a
+   completed Google OAuth consent flow) have ever been verified with real credentials — no keys
+   in the build environment, and Google's flow needs a human-driven browser redirect that can't
+   happen headlessly anyway. See `server/README.md`'s checklist for what's still open: a
+   Playwright fallback for inconclusive liveness checks, per-domain rate-limit throttling, a
+   settings route that would call `bootstrapSchedulers()` reactively, an `applications` API
+   (Fase 8 — currently blocks both the digest's follow-up/status-change content and matching
+   Gmail replies to a tracked application), and everything from Fase 4 onward (full swipe UI).
+   Check that checklist fresh each session rather than trusting this note, since it's the one
+   place this can't silently drift.
 
 Note: this section lives in `CLAUDE.md` (not `modes/_custom.md`) specifically so it travels with
 `git clone`/Codespaces — `modes/_custom.md` is gitignored (local-machine-only by design, see its

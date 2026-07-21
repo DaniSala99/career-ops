@@ -40,9 +40,17 @@ export const swipeDirectionEnum = pgEnum('swipe_direction', ['left', 'right', 'u
 export const cvFormatEnum = pgEnum('cv_format', ['markdown', 'latex', 'html', 'pdf_uploaded']);
 
 // ── users ────────────────────────────────────────────────────────────────
+// Doubles as better-auth's `user` model (see ../auth.mjs) — name/emailVerified/
+// image are better-auth's required fields, remapped onto this table via
+// `user: { modelName: 'users' }` instead of a parallel identity table, so
+// every existing user_id FK (search_profiles, evaluations, swipes, documents,
+// applications, email_events) keeps pointing at one canonical row.
 export const users = pgTable('users', {
   id: uuid('id').primaryKey().defaultRandom(),
   email: varchar('email', { length: 320 }).notNull(),
+  name: text('name').notNull(),
+  emailVerified: boolean('email_verified').notNull().default(false),
+  image: text('image'),
   timezone: varchar('timezone', { length: 64 }).notNull().default('UTC'),
   spendTier: spendTierEnum('spend_tier').notNull().default('standard'),
   digestHour: integer('digest_hour').notNull().default(8), // local hour, 0-23
@@ -51,6 +59,53 @@ export const users = pgTable('users', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
   emailUnique: uniqueIndex('users_email_unique').on(t.email),
+}));
+
+// ── sessions / accounts / verifications (better-auth) ──────────────────────
+// Standard better-auth schema (id/userId/token/... field lists per its docs),
+// with generateId disabled (see auth.mjs) so ids stay native uuid like every
+// other table here, and modelName pluralized to match this file's convention.
+export const sessions = pgTable('sessions', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  token: text('token').notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  ipAddress: text('ip_address'),
+  userAgent: text('user_agent'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  tokenUnique: uniqueIndex('sessions_token_unique').on(t.token),
+  userIdx: index('sessions_user_idx').on(t.userId),
+}));
+
+export const accounts = pgTable('accounts', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  accountId: text('account_id').notNull(),
+  providerId: text('provider_id').notNull(), // 'credential' for email+password
+  accessToken: text('access_token'),
+  refreshToken: text('refresh_token'),
+  accessTokenExpiresAt: timestamp('access_token_expires_at', { withTimezone: true }),
+  refreshTokenExpiresAt: timestamp('refresh_token_expires_at', { withTimezone: true }),
+  scope: text('scope'),
+  idToken: text('id_token'),
+  password: text('password'), // hashed, only set for the 'credential' provider
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  userIdx: index('accounts_user_idx').on(t.userId),
+}));
+
+export const verifications = pgTable('verifications', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  identifier: text('identifier').notNull(),
+  value: text('value').notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  identifierIdx: index('verifications_identifier_idx').on(t.identifier),
 }));
 
 // ── search_profiles ──────────────────────────────────────────────────────
@@ -200,9 +255,14 @@ export const emailEvents = pgTable('email_events', {
   subject: text('subject'),
   body: text('body'),
   classifiedAs: varchar('classified_as', { length: 64 }), // reply-watch classification result
+  // Gmail message id (inbound only) — dedup key so re-running gmail ingest
+  // doesn't re-record the same reply. NULL for outbound/digest rows; a
+  // unique index tolerates multiple NULLs in Postgres (NULL <> NULL).
+  externalMessageId: text('external_message_id'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
   userIdx: index('email_events_user_idx').on(t.userId),
+  externalMsgUnique: uniqueIndex('email_events_external_msg_unique').on(t.userId, t.externalMessageId),
 }));
 
 // ── relations (for Drizzle's relational query API) ───────────────────────
@@ -213,6 +273,16 @@ export const usersRelations = relations(users, ({ many }) => ({
   documents: many(documents),
   applications: many(applications),
   emailEvents: many(emailEvents),
+  sessions: many(sessions),
+  accounts: many(accounts),
+}));
+
+export const sessionsRelations = relations(sessions, ({ one }) => ({
+  user: one(users, { fields: [sessions.userId], references: [users.id] }),
+}));
+
+export const accountsRelations = relations(accounts, ({ one }) => ({
+  user: one(users, { fields: [accounts.userId], references: [users.id] }),
 }));
 
 export const jobsRelations = relations(jobs, ({ many }) => ({

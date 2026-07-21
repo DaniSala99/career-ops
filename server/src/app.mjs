@@ -6,6 +6,12 @@ import { checkDatabaseConnection, closeDatabaseConnection } from './db/client.mj
 import { checkRedisConnection, closeRedisConnection } from './redis.mjs';
 import scanRoutes from './modules/scan/routes.mjs';
 import livenessRoutes from './modules/liveness/routes.mjs';
+import evaluateRoutes from './modules/evaluate/routes.mjs';
+import authRoutes from './modules/auth/routes.mjs';
+import searchProfilesRoutes from './modules/search-profiles/routes.mjs';
+import swipesRoutes from './modules/swipes/routes.mjs';
+import swipeActionsRoutes from './modules/swipes/actions-routes.mjs';
+import emailEventsRoutes from './modules/email-events/routes.mjs';
 
 export function buildApp() {
   const app = Fastify({
@@ -15,7 +21,9 @@ export function buildApp() {
     },
   });
 
-  app.register(cors, { origin: !config.isProduction });
+  // credentials: true — session cookies from a future browser frontend need
+  // to cross origins; no behavior change for curl/non-cookie clients.
+  app.register(cors, { origin: !config.isProduction, credentials: true });
 
   app.get('/health', async (_request, reply) => {
     const checks = { db: 'unknown', redis: 'unknown' };
@@ -41,10 +49,15 @@ export function buildApp() {
     return { status: healthy ? 'ok' : 'degraded', checks };
   });
 
+  app.register(authRoutes);
   app.register(scanRoutes, { prefix: '/scan' });
   app.register(livenessRoutes, { prefix: '/liveness' });
+  app.register(evaluateRoutes, { prefix: '/evaluate' });
+  app.register(searchProfilesRoutes, { prefix: '/search-profiles' });
+  app.register(swipesRoutes, { prefix: '/swipes' });
+  app.register(swipeActionsRoutes, { prefix: '/digest-actions' }); // public — token-gated, see actions-routes.mjs
+  app.register(emailEventsRoutes, { prefix: '/email-events' });
   // Fase 1+ mount points — modules are added as they're built, not before.
-  // app.register(import('./modules/evaluate/routes.mjs'), { prefix: '/evaluate' });
   // app.register(import('./modules/track/routes.mjs'), { prefix: '/applications' });
 
   app.addHook('onClose', async () => {

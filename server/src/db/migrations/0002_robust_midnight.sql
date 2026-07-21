@@ -1,0 +1,2 @@
+ALTER TABLE "email_events" ADD COLUMN "external_message_id" text;--> statement-breakpoint
+CREATE UNIQUE INDEX "email_events_external_msg_unique" ON "email_events" USING btree ("user_id","external_message_id");

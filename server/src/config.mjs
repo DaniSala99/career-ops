@@ -13,6 +13,28 @@ const schema = z.object({
   ANTHROPIC_MODEL_ECONOMY: z.string().default('claude-haiku-4-5-20251001'),
   ANTHROPIC_MODEL_PREMIUM: z.string().default('claude-sonnet-5'),
   EVAL_PREMIUM_SCORE_THRESHOLD: z.coerce.number().min(1).max(5).default(3.8),
+
+  AUTH_SECRET: z.string().min(32, 'AUTH_SECRET must be at least 32 characters — generate one with `openssl rand -base64 32`'),
+  AUTH_BASE_URL: z.string().url().optional(),
+  AUTH_TRUSTED_ORIGINS: z.string().optional(), // comma-separated
+
+  SCAN_CRON: z.string().default('0 6 * * *'), // daily 06:00 UTC
+  CANDIDATE_WINDOW_DAYS: z.coerce.number().int().positive().default(14),
+  PRESCORE_MIN_MATCH_RATIO: z.coerce.number().min(0).max(1).default(0.2),
+  DAILY_BUDGET_USD_ECONOMY: z.coerce.number().min(0).default(1),
+  DAILY_BUDGET_USD_STANDARD: z.coerce.number().min(0).default(3),
+  DAILY_BUDGET_USD_PREMIUM: z.coerce.number().min(0).default(10),
+  WORKER_CONCURRENCY: z.coerce.number().int().positive().default(2),
+
+  RESEND_API_KEY: z.string().min(1).optional(),
+  DIGEST_FROM_EMAIL: z.string().default('career-ops <digest@career-ops.local>'),
+  DIGEST_LIMIT: z.coerce.number().int().positive().max(50).default(5),
+  SWIPE_LINK_TTL_HOURS: z.coerce.number().positive().default(168), // 7 days
+
+  GOOGLE_CLIENT_ID: z.string().min(1).optional(),
+  GOOGLE_CLIENT_SECRET: z.string().min(1).optional(),
+  GMAIL_INGEST_CRON: z.string().default('0 */4 * * *'), // every 4 hours
+  GMAIL_LOOKBACK_DAYS: z.coerce.number().int().positive().default(3),
 });
 
 const parsed = schema.safeParse(process.env);
@@ -36,5 +58,39 @@ export const config = {
     economyModel: parsed.data.ANTHROPIC_MODEL_ECONOMY,
     premiumModel: parsed.data.ANTHROPIC_MODEL_PREMIUM,
     premiumScoreThreshold: parsed.data.EVAL_PREMIUM_SCORE_THRESHOLD,
+  },
+
+  auth: {
+    secret: parsed.data.AUTH_SECRET,
+    baseUrl: parsed.data.AUTH_BASE_URL || `http://localhost:${parsed.data.PORT}`,
+    trustedOrigins: parsed.data.AUTH_TRUSTED_ORIGINS
+      ? parsed.data.AUTH_TRUSTED_ORIGINS.split(',').map((s) => s.trim())
+      : [],
+  },
+
+  pipeline: {
+    scanCron: parsed.data.SCAN_CRON,
+    candidateWindowDays: parsed.data.CANDIDATE_WINDOW_DAYS,
+    prescoreMinMatchRatio: parsed.data.PRESCORE_MIN_MATCH_RATIO,
+    dailyBudgetUsd: {
+      economy: parsed.data.DAILY_BUDGET_USD_ECONOMY,
+      standard: parsed.data.DAILY_BUDGET_USD_STANDARD,
+      premium: parsed.data.DAILY_BUDGET_USD_PREMIUM,
+    },
+    workerConcurrency: parsed.data.WORKER_CONCURRENCY,
+  },
+
+  mail: {
+    resendApiKey: parsed.data.RESEND_API_KEY,
+    fromEmail: parsed.data.DIGEST_FROM_EMAIL,
+    digestLimit: parsed.data.DIGEST_LIMIT,
+    swipeLinkTtlHours: parsed.data.SWIPE_LINK_TTL_HOURS,
+  },
+
+  google: {
+    clientId: parsed.data.GOOGLE_CLIENT_ID,
+    clientSecret: parsed.data.GOOGLE_CLIENT_SECRET,
+    gmailIngestCron: parsed.data.GMAIL_INGEST_CRON,
+    gmailLookbackDays: parsed.data.GMAIL_LOOKBACK_DAYS,
   },
 };

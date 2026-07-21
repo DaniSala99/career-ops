@@ -8,6 +8,20 @@
       "when": 1784564662193,
       "tag": "0000_loud_puff_adder",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1784618554924,
+      "tag": "0001_true_bullseye",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1784622049785,
+      "tag": "0002_robust_midnight",
+      "breakpoints": true
     }
   ]
 }
