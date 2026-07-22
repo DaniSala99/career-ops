@@ -62,3 +62,72 @@ export interface SessionUser {
   email: string;
   name: string;
 }
+
+// Mirrors server/src/modules/settings — the pipeline/digest prefs slice of
+// `users` (not account identity, which stays on better-auth's own surface).
+export interface UserSettings {
+  id: string;
+  email: string;
+  name: string;
+  timezone: string;
+  spendTier: 'economy' | 'standard' | 'premium';
+  digestHour: number;
+  digestEnabled: boolean;
+}
+
+// Mirrors server/src/modules/search-profiles/validation.mjs.
+export interface SearchProfile {
+  id: string;
+  userId: string;
+  titles: string[];
+  titleAliases: string[];
+  locations: string[];
+  remotePolicy: string;
+  salaryMin: string | null;
+  salaryCurrency: string;
+  companyBlacklist: string[];
+  dealBreakers: string[];
+  archetype: string | null;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+// The create/update request shape — salaryMin goes in as a number (the
+// server's zod schema requires z.number()) but comes back out as a string
+// (Postgres numeric columns serialize as strings via drizzle-orm, same as
+// evaluations.score) — see SearchProfile above. Two shapes on purpose.
+export interface SearchProfileInput {
+  titles?: string[];
+  titleAliases?: string[];
+  locations?: string[];
+  remotePolicy?: string;
+  salaryMin?: number | null;
+  salaryCurrency?: string;
+  companyBlacklist?: string[];
+  dealBreakers?: string[];
+  archetype?: string | null;
+  isActive?: boolean;
+}
+
+// Mirrors server/src/modules/swipes/insights.mjs's return shape.
+export interface DiscardInsight {
+  hasSuggestion: boolean;
+  reason?: string;
+  count?: number;
+  total?: number;
+  company?: string;
+  message?: string;
+  action?: { field: string; value?: string; addValue?: string } | null;
+}
+
+// Mirrors server/src/modules/analytics/repo.mjs's getAnalyticsSummary shape.
+export interface AnalyticsSummary {
+  applications: { byStatus: Partial<Record<ApplicationStatus, number>>; total: number };
+  swipes: { byDirection: Partial<Record<SwipeDirection, number>>; total: number };
+  evaluations: {
+    total: number;
+    avgScore: number | null;
+    byTier: Partial<Record<'economy' | 'standard' | 'premium', { count: number; totalCostUsd: number }>>;
+  };
+}

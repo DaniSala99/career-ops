@@ -4,8 +4,10 @@ import { useAuth } from './lib/useAuth';
 import { AuthPage } from './pages/AuthPage';
 import { SwipePage } from './pages/SwipePage';
 import { TrackerPage } from './pages/TrackerPage';
+import { AnalyticsPage } from './pages/AnalyticsPage';
+import { SettingsPage } from './pages/SettingsPage';
 
-type Screen = 'swipe' | 'tracker';
+type Screen = 'swipe' | 'tracker' | 'analytics' | 'settings';
 
 function Shell() {
   const { user, loading, logout } = useAuth();
@@ -21,11 +23,16 @@ function Shell() {
         <nav className="app-nav">
           <button className={screen === 'swipe' ? 'active' : ''} onClick={() => setScreen('swipe')}>Swipe</button>
           <button className={screen === 'tracker' ? 'active' : ''} onClick={() => setScreen('tracker')}>Tracker</button>
+          <button className={screen === 'analytics' ? 'active' : ''} onClick={() => setScreen('analytics')}>Statistiche</button>
+          <button className={screen === 'settings' ? 'active' : ''} onClick={() => setScreen('settings')}>Impostazioni</button>
           <button onClick={() => logout()}>Esci</button>
         </nav>
       </header>
       <main className="app-main">
-        {screen === 'swipe' ? <SwipePage /> : <TrackerPage />}
+        {screen === 'swipe' && <SwipePage onGoToSettings={() => setScreen('settings')} />}
+        {screen === 'tracker' && <TrackerPage />}
+        {screen === 'analytics' && <AnalyticsPage />}
+        {screen === 'settings' && <SettingsPage />}
       </main>
     </>
   );

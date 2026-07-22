@@ -7,6 +7,17 @@
   --like: #27ae60;
   --nope: #c0392b;
   --super: #2980b9;
+  --save: #eb6834;
+  /* Ordinal ramp for the Analytics funnel chart — one hue (blue), light→dark
+     per stage; steps 250-500 from the dataviz skill's validated sequential
+     ramp (lightest step allowed on a light surface is 250; darkest allowed
+     on a dark surface is 600, so 250-500 clears both without re-stepping). */
+  --funnel-1: #86b6ef;
+  --funnel-2: #6da7ec;
+  --funnel-3: #5598e7;
+  --funnel-4: #3987e5;
+  --funnel-5: #2a78d6;
+  --funnel-6: #256abf;
   font: 16px/1.5 system-ui, 'Segoe UI', Roboto, sans-serif;
   color-scheme: light dark;
 }
@@ -18,6 +29,13 @@
     --text: #f0f0f0;
     --text-muted: #a0a0a0;
     --border: #35373d;
+    --save: #d95926;
+    --funnel-1: #9ec5f4;
+    --funnel-2: #86b6ef;
+    --funnel-3: #6da7ec;
+    --funnel-4: #5598e7;
+    --funnel-5: #3987e5;
+    --funnel-6: #2a78d6;
   }
 }
 
@@ -39,13 +57,21 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  row-gap: 8px;
   padding: 12px 20px;
   border-bottom: 1px solid var(--border);
 }
 
+/* Nav grew from 2 buttons to 5 (Statistiche/Impostazioni added) — on a
+   narrow viewport the row no longer fits next to the title. flex-wrap above
+   moves the whole nav (one flex item) to its own line instead of squeezing
+   the title down word-by-word; flex-wrap here further wraps the nav's own
+   buttons if even a full line isn't enough (confirmed the crush via a real
+   420px-viewport Playwright screenshot, not a hypothetical). */
 .app-header h1 { font-size: 1.1rem; margin: 0; }
 
-.app-nav { display: flex; gap: 8px; }
+.app-nav { display: flex; gap: 8px; flex-wrap: wrap; }
 .app-nav button {
   background: none;
   border: 1px solid var(--border);
@@ -229,3 +255,207 @@ body {
 
 .error { color: var(--nope); }
 .loading, .empty { color: var(--text-muted); text-align: center; }
+
+/* ── kanban tracker ─────────────────────────────────────────────────── */
+
+.kanban { width: 100%; }
+.kanban-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+  width: 100%;
+}
+.kanban-column {
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px;
+  min-height: 80px;
+}
+.kanban-column.drag-over { outline: 2px dashed var(--super); outline-offset: -2px; }
+.kanban-column-title {
+  margin: 0 0 8px;
+  font-size: 0.85rem;
+  display: flex;
+  justify-content: space-between;
+  color: var(--text-muted);
+}
+.kanban-count { color: var(--text); font-weight: 700; }
+.kanban-cards { display: flex; flex-direction: column; gap: 8px; }
+.kanban-card {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  cursor: grab;
+  font-size: 0.85rem;
+}
+.kanban-card-company { font-size: 0.9rem; }
+.kanban-card-role { color: var(--super); text-decoration: none; }
+.kanban-card-date { color: var(--text-muted); font-size: 0.75rem; }
+.kanban-card-select {
+  margin-top: 4px;
+  background: var(--card-bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 3px 4px;
+  font-size: 0.75rem;
+}
+.kanban-empty { color: var(--text-muted); font-size: 0.8rem; margin: 0; }
+.kanban-closed-toggle {
+  margin-top: 14px;
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 0.85rem;
+  padding: 0;
+}
+.kanban-columns-closed { margin-top: 8px; }
+
+/* ── reason picker (Fase 4.3) ───────────────────────────────────────── */
+
+.reason-picker-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 50;
+  background: rgba(0, 0, 0, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 16px;
+}
+.reason-picker {
+  background: var(--card-bg);
+  border-radius: 12px;
+  padding: 20px;
+  width: 85%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: center;
+  text-align: center;
+}
+.reason-picker-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+}
+.reason-picker-options button {
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  border-radius: 20px;
+  padding: 6px 14px;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+/* ── feedback banner (Fase 4.3) ─────────────────────────────────────── */
+
+.feedback-banner {
+  width: 100%;
+  background: var(--card-bg);
+  border: 1px solid var(--super);
+  border-radius: 10px;
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.feedback-banner p { margin: 0; font-size: 0.9rem; }
+.feedback-banner-actions { display: flex; gap: 12px; align-items: center; }
+.feedback-banner-actions button:not(.link-btn) {
+  background: var(--super);
+  color: #fff;
+  border: none;
+  border-radius: 6px;
+  padding: 6px 14px;
+  cursor: pointer;
+  font-size: 0.85rem;
+}
+
+/* ── analytics ──────────────────────────────────────────────────────── */
+
+.analytics-page { width: 100%; display: flex; flex-direction: column; gap: 24px; }
+.stat-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 12px;
+}
+.stat-tile {
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px;
+  text-align: center;
+}
+.stat-tile-value { font-size: 1.6rem; font-weight: 700; }
+.stat-tile-label { font-size: 0.75rem; color: var(--text-muted); }
+
+.bar-chart { display: flex; flex-direction: column; gap: 10px; }
+.bar-chart h3 { margin: 0 0 4px; font-size: 0.95rem; }
+.bar-row { display: flex; align-items: center; gap: 10px; }
+.bar-row-label { width: 90px; flex-shrink: 0; font-size: 0.8rem; color: var(--text-muted); }
+.bar-row-track { flex: 1; background: var(--border); border-radius: 4px; height: 14px; overflow: hidden; }
+/* display: block is load-bearing — .bar-row-fill is a <span> (inline by
+   default), and the CSS `width` property has NO effect on non-replaced
+   inline elements, so without this every fill silently rendered at its
+   natural (zero) content width regardless of the inline `width: X%` style —
+   confirmed via a real screenshot where every bar showed only its gray
+   track with no colored fill at all, not a hypothetical. */
+.bar-row-fill { display: block; height: 100%; border-radius: 4px; }
+.bar-row-value { width: 32px; text-align: right; font-size: 0.8rem; flex-shrink: 0; }
+
+/* ── settings ───────────────────────────────────────────────────────── */
+
+.settings-page { width: 100%; display: flex; flex-direction: column; gap: 28px; }
+.settings-section { display: flex; flex-direction: column; gap: 10px; }
+.settings-section h3 { margin: 0; font-size: 1rem; }
+.settings-field { display: flex; flex-direction: column; gap: 4px; }
+.settings-field label { font-size: 0.8rem; color: var(--text-muted); }
+.settings-field input, .settings-field select {
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--card-bg);
+  color: var(--text);
+  font-size: 0.95rem;
+}
+.settings-field-row { display: flex; align-items: center; gap: 8px; }
+.settings-save {
+  align-self: flex-start;
+  background: var(--text);
+  color: var(--bg);
+  border: none;
+  border-radius: 6px;
+  padding: 8px 16px;
+  cursor: pointer;
+}
+.profile-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.profile-card-header { display: flex; justify-content: space-between; align-items: center; }
+.tag-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.tag {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 2px 10px;
+  font-size: 0.78rem;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.tag button { background: none; border: none; color: var(--nope); cursor: pointer; padding: 0; font-size: 0.85rem; }
+.saved-note { color: var(--like); font-size: 0.8rem; }

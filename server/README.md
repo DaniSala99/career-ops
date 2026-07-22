@@ -12,8 +12,13 @@ La **Fase 1** (backend + database + autenticazione + scan/liveness/evaluate/sear
 da qualche parte), e ingestione/classificazione delle risposte via Gmail OAuth (opzionale, per
 utente). Il tracker (`modules/applications`, Fase 8) è ora implementato sopra, e i suoi due
 consumer sono collegati: il digest include contenuti "follow-up in scadenza"/"risposte ricevute",
-e l'ingestione Gmail abbina le risposte a un'application tracciata. Swipe UI completa (Fase 4)
-resta il prossimo passo più grande.
+e l'ingestione Gmail abbina le risposte a un'application tracciata. La **Fase 4** (swipe UI,
+`swipe-web/`) è ora completa lato applicativo: oltre alla prima fetta (auth, swipe deck, tap-to-flip),
+questa sessione ha aggiunto il kanban tracker, il feedback loop (Fase 4.3) e le schermate
+Analytics/Impostazioni — vedi `swipe-web/README.md` per il dettaglio frontend e i tre nuovi moduli
+server sotto (`modules/settings`, `modules/analytics`, `modules/swipes/insights.mjs`). Restano
+aperti solo il touch reale su device fisico e il "save for later" che risorge — entrambi honest
+gaps, non silenziosi (vedi `swipe-web/README.md`).
 
 **Testato end-to-end su infrastruttura Docker reale** (Postgres 17 + Redis 7, non mock): `/health`
 verde, migration applicate, uno scan reale su 100 aziende ha scritto **5282 offerte** in Postgres,
@@ -94,6 +99,8 @@ server/
     ├── db/
     │   ├── schema.mjs    tabelle Drizzle (vedi sotto)
     │   └── client.mjs    connessione Postgres + istanza drizzle
+    ├── lib/
+    │   └── headless-browser.mjs   browser Chromium headless condiviso (singleton) — vedi sotto
     └── modules/
         ├── auth/         handler HTTP /api/auth/* + preHandler requireAuth — vedi sotto
         ├── search-profiles/  CRUD criteri di ricerca per-utente — vedi sotto
@@ -105,7 +112,10 @@ server/
         ├── swipes/       route minima di swipe + azione one-click — vedi sotto
         ├── gmail/         ingestione/classificazione risposte (Fase 3b) — vedi sotto
         ├── email-events/ log condiviso digest inviati + risposte classificate — vedi sotto
-        └── applications/ il tracker (Fase 8) — vedi sotto
+        ├── applications/ il tracker (Fase 8) — vedi sotto
+        ├── settings/     preferenze utente (Fase 4 Settings) + scheduler reattivo — vedi sotto
+        ├── analytics/    rollup funnel/spesa per l'utente (Fase 4 Analytics) — vedi sotto
+        └── apply-analysis/  classificatore auto/assistito/manuale (Fase 5) — vedi sotto
 ```
 
 ## Moduli collegati
@@ -132,16 +142,36 @@ curl -X POST http://localhost:3000/scan
 
 Testato end-to-end contro Postgres reale in Docker: 100 aziende dal template, 74 risolte con
 successo (26 fallite per motivi legittimi — es. `OpenAI` richiede `scan_method: websearch`, non
-un'API pubblica; alcuni board URL del template non più validi), **5288 offerte scritte in
-`jobs`** in ~46s, verificate con una query diretta su Postgres (non solo tramite la risposta
+un'API pubblica; alcuni board URL del template non più validi), **5292 offerte scritte in
+`jobs`** in ~20s, verificate con una query diretta su Postgres (non solo tramite la risposta
 dell'API).
+
+**Throttling per dominio (chiude il gap segnalato in `ROADMAP-APP.md` Fase 2.2 "cortesia"):**
+`run-scan.mjs` raggruppava tutte le 100 entry sotto un unico `CONCURRENCY=5` globale — un limite
+che non impediva a 5 richieste concorrenti di finire tutte sullo stesso host condiviso (es. tutte
+le aziende Greenhouse vivono dietro lo stesso `boards-api.greenhouse.io`) se lo scheduling ne
+pescava 5 di fila dallo stesso provider. Ora le entry sono raggruppate per provider id
+(`resolveProviderId()`, sincrona, nessuna chiamata di rete — un proxy pragmatico per "stesso host
+condiviso" senza duplicare la logica di URL-building di ciascun provider, che resta invariata per
+D3) e ogni gruppo ha il proprio `PER_PROVIDER_CONCURRENCY=3`; gruppi diversi (host diversi) girano
+in parallelo tra loro. Verificato con uno scan reale sulle 100 aziende del template: stesso profilo
+di errori di prima (`OpenAI`/`Retool` senza provider risolto, alcuni 404 legittimi), 5292 offerte
+scritte, tempo totale più basso di prima (~20s vs ~46s) grazie al parallelismo aggiuntivo tra
+provider diversi con poche entry ciascuno — effetto collaterale positivo atteso, non un regressione.
 
 ### `modules/liveness`
 
-Riusa `liveness-api.mjs` dalla root (zero-token, verifica via API pubblica dell'ATS). Nessun
-fallback Playwright ancora — un URL non riconosciuto o una risposta ambigua (429/5xx/redirect)
-torna `uncertain` invece di un verdetto indovinato, per non marcare come "scaduta" un'offerta
-viva per errore (stessa filosofia conservativa di `liveness-core.mjs`).
+Riusa `liveness-api.mjs` dalla root (zero-token, verifica via API pubblica dell'ATS) come primo
+gradino. **Secondo gradino ora wired:** `browser-fallback.mjs` riusa
+`liveness-browser.mjs`'s `checkUrlLiveness` (pura, invariata) dietro un browser Chromium headless
+gestito come singleton lazy per il processo server (`chromium.launch()` una sola volta, riusato
+per ogni check successivo — un nuovo contesto/pagina per check, chiuso dopo l'uso), chiuso
+nell'hook `onClose` di Fastify insieme a Postgres/Redis. Attivato solo quando il primo gradino
+torna `null` (URL non riconosciuto o risposta ambigua — 429/5xx/redirect/errore di rete): un URL
+ATS riconosciuto resta veloce (nessun browser coinvolto). **Solo headless:** il retry con browser
+"headed" per superare le sfide anti-bot che `check-liveness.mjs` (CLI) usa non è applicabile qui
+(un container server non ha un display) — una sfida anti-bot resta `uncertain` anche dopo il
+fallback, stessa filosofia conservativa di sempre (mai indovinare "scaduta").
 
 ```bash
 curl -X POST http://localhost:3000/liveness/<job-uuid>
@@ -151,7 +181,14 @@ curl -X POST http://localhost:3000/liveness/<job-uuid>
 Verificato sia in isolamento (offerta Anthropic reale → `active`; id inventato → `expired`,
 HTTP 404; URL non-ATS → `null` → `uncertain` lato wrapper) sia end-to-end: chiamata reale su un
 job scritto dallo scan, con conferma diretta su Postgres che `is_live` e `liveness_checked_at`
-sono stati aggiornati correttamente.
+sono stati aggiornati correttamente. **Il fallback Playwright verificato dal vivo, non solo in
+isolamento:** un job reale con l'URL temporaneamente sostituito con `https://example.com` (non un
+ATS riconosciuto) ha attivato il secondo gradino — `chromium.launch()` reale, navigazione reale,
+risultato `expired`/`insufficient_content` corretto (una pagina senza contenuti da job posting) in
+~2.7s, con `is_live` scritto `false` su Postgres, confermato con una query diretta; l'URL/stato
+originali sono stati poi ripristinati. Un job con URL ATS riconosciuto (Greenhouse) nello stesso
+giro è rimasto sul primo gradino (~0.3s, nessun browser coinvolto) — nessuna regressione sul
+percorso veloce esistente.
 
 ### `modules/auth`
 
@@ -323,9 +360,9 @@ generale, non solo per questo) — gap onesto, non risolto con polling non richi
 `npm run resync-schedulers` (`scripts/resync-schedulers.mjs`) lo richiama a mano, utile dopo un
 nuovo signup in sviluppo senza riavviare il worker.
 
-**Rate limiting:** `Worker` limitato a `WORKER_CONCURRENCY` job paralleli (default 2) — prima
-risposta, grezza, alla "cortesia" di Fase 2.2 già segnalata come gap aperto nel commento di
-`run-scan.mjs`. Il throttling per dominio resta un follow-up documentato, non ancora costruito.
+**Rate limiting:** `Worker` limitato a `WORKER_CONCURRENCY` job paralleli (default 2), più il
+throttling per-provider di `run-scan.mjs` (vedi sezione `modules/scan` sopra) per la "cortesia"
+di Fase 2.2.
 
 **Verificato end-to-end in questo ambiente** contro Postgres + Redis reali:
 - `queue.getJobSchedulers()` mostra `global-scan` + uno scheduler per ogni utente esistente con
@@ -546,6 +583,179 @@ fuori: senza una tabella di audit sulle transizioni, distinguere "lo stato è ca
 solo modificata una nota" non è affidabile — si è scelto di non inventare un segnale che rischia
 di fuorviare, stessa filosofia conservativa di liveness/evaluate in questo progetto.
 
+### `modules/settings` — Fase 4 (Settings screen)
+
+`GET`/`PATCH /me` — le preferenze pipeline/digest dell'utente autenticato (`timezone`,
+`spendTier`, `digestHour`, `digestEnabled`; non l'identità account, che resta sulla superficie
+propria di better-auth). Chiude anche il gap "route impostazioni reattiva" segnalato nella
+sezione `modules/pipeline` sopra: una `PATCH` che tocca `timezone`/`digestHour`/`digestEnabled`
+richiama subito `upsertUserScheduler`/`removeUserScheduler` (`pipeline/queue.mjs`, invariate) —
+niente più riavvio del worker né `resync-schedulers.mjs` a mano per vedere l'effetto.
+
+```bash
+curl -b session.txt http://localhost:3000/me
+curl -b session.txt -X PATCH http://localhost:3000/me -H 'content-type: application/json' \
+  -d '{"digestHour": 14, "timezone": "Europe/Rome"}'
+```
+
+**Verificato end-to-end in questo ambiente** contro Postgres + Redis reali: una `PATCH` con
+`digestHour`/`timezone` nuovi ha aggiornato immediatamente lo scheduler BullMQ dell'utente
+(`queue.getJobSchedulers()` mostra `tz`/`pattern` nuovi subito dopo la chiamata, senza riavviare
+il worker); `digestEnabled: false` rimuove lo scheduler dello stesso utente, verificato con la
+stessa ispezione diretta della coda.
+
+### `modules/analytics` — Fase 4 (Analytics screen)
+
+`GET /analytics/summary` — il rollup per l'utente autenticato che alimenta la schermata
+Analytics di `swipe-web/`: application per stato, swipe per direzione, totale/score medio/costo
+per tier delle evaluations. Non un porting di `stats.mjs`/`analyze-patterns.mjs` (quelli leggono
+`data/applications.md` + `reports/*.md`), un'aggregazione nuova sulle stesse tabelle già viste da
+`modules/applications`/`modules/swipes`/`modules/evaluate` — tre query `GROUP BY` indipendenti
+invece di un unico join, perché application/evaluation/swipe non condividono una chiave di join
+naturale che non moltiplichi le righe.
+
+**Verificato end-to-end in questo ambiente** contro Postgres reale, con dati veri (non
+placeholder): 6 evaluations seminate su job reali dallo scan da 5282 offerte, swipe reali in ogni
+direzione, application reali portate a `applied`/`interview` — `GET /analytics/summary` ha
+restituito i conteggi corretti per ciascuna delle tre aggregazioni, confermati anche visivamente
+nella UI (vedi `swipe-web/README.md`).
+
+### `modules/swipes/insights.mjs` — il segnale del feedback loop (Fase 4.3)
+
+`GET /swipes/insights` (in `modules/swipes/routes.mjs`) guarda gli ultimi scarti "motivati"
+dell'utente (uno `swipes.reason` opzionale, chiesto "ogni tanto" dal client — vedi
+`swipe-web/README.md`) e, solo quando un motivo è sia frequente (≥3) sia dominante (≥50% del
+campione), propone un'unica azione concreta: per `location` → impostare `remotePolicy: 'remote'`
+sul profilo di ricerca attivo; per `company` (con ≥2 ripetizioni della STESSA azienda, non solo
+dello stesso motivo) → aggiungerla a `companyBlacklist`. Per `salary`/`seniority` non propone un
+valore — nessuna soglia numerica o titolo alternativo è deducibile dal solo conteggio degli
+scarti, quindi il messaggio rimanda alle Impostazioni invece di indovinare. Non tocca mai
+`search_profiles` da solo: la scrittura resta un `PATCH` esplicito fatto dal client dopo che
+l'utente preme "Applica" (`swipe-web/`'s `FeedbackBanner.tsx`).
+
+**Un bug reale scoperto e corretto durante la verifica dal vivo:** la primissima versione
+calcolava il suggerimento solo dallo storico degli swipe, senza controllare lo stato attuale del
+profilo — così un suggerimento già applicato (es. "escludi on-site") continuava a ripresentarsi a
+ogni reload, perché lo storico degli scarti che lo generava non spariva. Corretto verificando il
+profilo attivo dell'utente prima di restituire un suggerimento: se `remotePolicy` è già `'remote'`
+il motivo `location` non riappare, se l'azienda è già in blacklist il motivo `company` non riappare.
+
+**Verificato end-to-end in questo ambiente** contro Postgres reale: 3 scarti reali con
+`reason: 'location'` su job reali hanno prodotto il suggerimento atteso; cliccando "Applica" nella
+UI reale (Playwright) il profilo attivo dell'utente ha ricevuto `remotePolicy: 'remote'` (
+confermato con una query diretta su Postgres, non solo tramite la risposta dell'API); dopo quel
+cambiamento lo stesso endpoint, richiamato di nuovo, è tornato correttamente `{"hasSuggestion":
+false}` invece di riproporre lo stesso suggerimento — la correzione del bug sopra, non solo la
+prima versione.
+
+### `lib/headless-browser.mjs` — singleton Chromium condiviso
+
+Un solo browser Chromium headless lazy-singleton per l'intero processo server, condiviso da
+`modules/liveness/browser-fallback.mjs` (Fase 1) e `modules/apply-analysis/form-inspector.mjs`
+(Fase 5 — vedi sotto), così due controlli Playwright indipendenti non aprono ciascuno il proprio
+processo browser.
+
+**Bug reale scoperto e corretto durante la verifica dal vivo di Fase 5:** la prima versione
+cachava per sempre il browser risolto da `chromium.launch()`, senza mai controllare che fosse
+ancora vivo — sotto pressione di memoria (ambiente con poca RAM libera) il processo Chromium
+sottostante può morire da solo tra una chiamata e l'altra, e ogni chiamata successiva falliva con
+`TargetClosedError` ("Target page, context or browser has been closed") invece di recuperare.
+Corretto controllando `browser.isConnected()` prima di riusare l'istanza cachata e rilanciando se
+risulta morta — verificato dal vivo: dopo il fix, due chiamate reali successive a
+`modules/apply-analysis` (vedi sotto) sullo stesso processo hanno funzionato correttamente dove
+prima fallivano entrambe.
+
+### `modules/apply-analysis` — Fase 5 (classificatore auto/assistito/manuale)
+
+Per ogni offerta con un like, risponde: *"posso applicare io con un click, o serve l'umano?"*
+(`apply_analyses`, per-JOB non per-utente — la struttura del form è una proprietà del job/ATS,
+identica per ogni utente che potrebbe candidarsi, a differenza di evaluations/swipes/applications).
+
+**Livello 1 — euristica per-vendor, zero-costo** (`vendor-heuristic.mjs`): nessuna chiamata di
+rete, decide solo da `jobs.provider` + `jobs.url`. Deliberatamente conservativa: asserisce un
+verdetto definitivo solo per i casi il piano stesso indicava con sicurezza —
+`workday` → `manual` (multi-step, account quasi sempre richiesto) e qualsiasi URL che contenga
+`linkedin.com` → `manual` (mai gestire le credenziali dell'utente lato server, rischio ban
+account). Per `greenhouse`/`ashby`/`lever` **non asserisce mai `auto` da sola** — anche un form
+Greenhouse standard ha quasi sempre domande aperte custom (confermato dal vivo, vedi sotto), quindi
+il vendor da solo non basta a dire "zero tocco umano": questi casi passano sempre al Livello 2.
+Ogni altro provider sconosciuto passa anch'esso al Livello 2.
+
+**Livello 2 — ispezione Playwright del form reale** (`form-inspector.mjs`), attivato solo quando
+il Livello 1 non ha un verdetto definitivo. **Progettato sulla base di pagine reali ispezionate dal
+vivo, non per assunzione:**
+- Un job Greenhouse reale (Anthropic) ha il form **inline** sulla pagina dell'offerta stessa: 26
+  campi, 3 `<textarea>` di domande aperte (una letteralmente "Why Anthropic?"), nessun campo
+  password.
+- Un job Lever reale (Palantir) ha **zero campi** sulla pagina dell'offerta — il form vero vive
+  solo su un URL `/apply` separato, raggiunto tramite un link "APPLY". Da lì: 76 campi, 2
+  `<textarea>`, nessuna password.
+
+Questo ha guidato due scelte di design: un **singolo hop** "segui il link Apply se questa pagina
+non ha campi" (mai una catena di redirect/hop multipli), e il **conteggio di `<textarea>`** come
+segnale concreto di "domande aperte custom" (il trigger ASSISTITO del piano: *"richiede
+generazione + revisione umana"*) invece di provare a indovinare l'intento dai nomi/id dei campi —
+molti campi Greenhouse sono `<input>` senza `name`/`id` riconoscibile (dropdown custom-renderizzati
+dietro JS), confermato dal vivo: una mappatura affidabile campo-per-campo resta lavoro futuro
+documentato (il piano stesso lo definisce "manutenzione continua... non sottovalutarla"), non
+finto qui.
+
+**Un bug reale scoperto e corretto durante la verifica dal vivo, non ipotetico:** la prima versione
+trattava QUALSIASI iframe recaptcha/hcaptcha come una sfida interattiva bloccante — il che
+forzava sia il job Greenhouse SIA quello Lever reali a `manual`, ma utenti reali si candidano a
+entrambi ogni giorno senza risolvere nulla. Verificato ispezionando l'iframe reale sulla pagina
+Greenhouse: il suo `src` conteneva letteralmente `size=invisible` (la variante invisibile
+enterprise di Google reCAPTCHA, che punteggia in background senza mostrare nulla da risolvere) più
+un elemento `.grecaptcha-badge`. Corretto distinguendo questa variante invisibile (→
+`captchaSignal: 'badge_only'`, non bloccante) da una sfida realmente interattiva. **Verificato che
+la distinzione sia corretta su ENTRAMBI i lati:** dopo il fix, il job Greenhouse è tornato
+`assisted` (corretto — nessun blocco reale); il job Lever è rimasto `manual`, e ispezionando il suo
+iframe reale si è confermato che è **genuinamente diverso**: hCaptcha con
+`title: "Widget containing checkbox for hCaptcha security challenge"` — una sfida interattiva vera,
+non un falso positivo. Il classificatore distingue correttamente i due casi reali, non solo per
+fortuna.
+
+**Combinazione finale** (`classify.mjs`): `hasCaptcha` (solo `interactive_challenge`, mai
+`badge_only`) o `requiresLogin` → `manual` (mai automatizzare CAPTCHA-solving o login wall, regola
+esplicita del piano); altrimenti `openQuestionCount > 0` → `assisted`; altrimenti nessun campo
+trovato (nemmeno dopo l'hop) → `manual` conservativo; altrimenti → `auto`. **Se l'ispezione stessa
+fallisce** (browser non disponibile, errore di navigazione) → **sempre `assisted`, mai un errore
+silenzioso** — applicazione letterale della regola F5.4 del piano originale: *"se la mappatura
+fallisce → degrada da AUTO ad ASSISTITO, mai errore silenzioso."*
+
+```bash
+curl -b session.txt -X POST http://localhost:3000/apply-analysis/<job-uuid>
+curl -b session.txt http://localhost:3000/apply-analysis/<job-uuid>   # legge il verdetto cachato
+```
+
+**Verificato end-to-end in questo ambiente contro Postgres reale e pagine reali (non mock):** tre
+casi distinti, tutti con esito verificato manualmente contro la pagina reale prima di fidarsi del
+risultato dell'API — Greenhouse reale (Anthropic) → `assisted`, `openQuestionCount: 3`,
+`captchaSignal: 'badge_only'`; Lever reale (Palantir) → `manual`, `hasCaptcha: true` (hCaptcha
+interattivo reale, confermato); Workday (euristica pura, nessun browser coinvolto) → `manual`
+istantaneo; un URL `linkedin.com` fittizio → `manual` istantaneo. Righe scritte in `apply_analyses`
+confermate con una query diretta su Postgres (2 righe, non solo tramite la risposta dell'API).
+
+**Limiti onesti, non silenziosi:**
+- **Rilevamento multi-step non implementato.** Distinguere un form a step singolo da uno
+  multi-pagina richiederebbe interazione reale (cliccare "Next" e osservare cosa succede), fuori
+  scope per un'ispezione statica — vedi il commento in `form-inspector.mjs`. Non è finto con un
+  segnale indovinato.
+- **`submitButtonLabels` include rumore da banner cookie** ("Accept"/"Deny" del consenso cookie
+  sulla pagina Lever, non pulsanti del form) — utile solo come inventario grezzo per debug, non un
+  segnale affidabile da solo.
+- **Mappatura campo→profilo non costruita.** Questo modulo produce un inventario (conteggi per
+  tipo, presenza di domande aperte, login wall, captcha), non un vero autofill — quello resta Fase
+  6/7, e il piano stesso avverte che è "il cuore di prodotti interi... non sottovalutarla."
+- **Non ancora collegato al flusso swipe.** Oggi `POST /apply-analysis/:jobId` è una route a sé,
+  da chiamare esplicitamente — non parte automaticamente quando un utente fa swipe destra/su (a
+  differenza di `createSwipe` che crea già un'application). Wiring lato `swipe-web/` non fatto in
+  questa sessione — vedi "prossimi passi" in `ROADMAP-APP-V2.md`.
+- **Copertura provider limitata.** Solo `workday`/`linkedin` hanno un'euristica di Livello 1
+  esplicita; gli altri 55 provider di `providers/` passano tutti al Livello 2 (corretto per
+  sicurezza, ma significa un'ispezione Playwright anche per provider che potrebbero avere
+  un'euristica altrettanto affidabile — non ancora scoperta/documentata).
+
 ## Schema del database
 
 Tabelle principali (dettagli e motivazioni nei commenti di `src/db/schema.mjs`):
@@ -583,9 +793,15 @@ route reale sopra queste tabelle.
       ciclo CRUD completo, validazione zod, isolamento cross-utente con due utenti reali.
 - [x] Coda BullMQ per lo scan giornaliero per-utente (Fase 2 — `modules/pipeline` + `worker.mjs`).
       Verificato end-to-end contro Postgres + Redis reali, inclusa una run reale del worker fino
-      all'endpoint Anthropic vero (vedi `modules/pipeline` sopra). Mancano ancora: throttling per
-      dominio (solo un limite di concorrenza globale per ora), una route "impostazioni" che
-      richiami `bootstrapSchedulers()` reattivamente invece che via `resync-schedulers.mjs` a mano.
+      all'endpoint Anthropic vero (vedi `modules/pipeline` sopra).
+- [x] Throttling per dominio (`modules/scan`'s `run-scan.mjs`, raggruppamento per provider id) —
+      chiude il gap sopra. Verificato con uno scan reale sulle 100 aziende del template: stesso
+      profilo di errori di prima, 5292 offerte scritte, tempo totale più basso (parallelismo tra
+      provider diversi).
+- [x] Route "impostazioni" reattiva (`modules/settings`, `GET`/`PATCH /me`) — chiude il gap sopra:
+      una `PATCH` che tocca `digestHour`/`timezone`/`digestEnabled` richiama subito
+      `upsertUserScheduler`/`removeUserScheduler`, verificato end-to-end ispezionando
+      `queue.getJobSchedulers()` prima/dopo la chiamata, senza riavviare il worker.
 - [x] Digest giornaliero via Resend + MJML, con link one-click firmati (Fase 3 — `modules/mail`,
       `modules/swipes`). Verificato end-to-end contro Postgres reale e l'endpoint reale di Resend
       (`validation_error — API key is invalid`, nessuna chiave reale nell'ambiente di build);
@@ -599,7 +815,11 @@ route reale sopra queste tabelle.
       vero URL OAuth `accounts.google.com`; il fetch/classify reale di messaggi Gmail richiede un
       client OAuth Google Cloud vero (setup dell'utente, non creabile in questo ambiente) — questo
       limite resta, non aggravato dal matching (la logica di matching stessa è verificata).
-- [ ] Fallback Playwright per la liveness quando l'API ATS è inconclusiva (`uncertain`)
+- [x] Fallback Playwright per la liveness quando l'API ATS è inconclusiva (`modules/liveness`'s
+      `browser-fallback.mjs`, riusa `liveness-browser.mjs` invariato). Verificato dal vivo: un job
+      reale con URL temporaneamente sostituito da un non-ATS ha attivato il fallback, risultato
+      corretto (`expired`/`insufficient_content`), `is_live` scritto su Postgres, confermato con
+      query diretta; nessuna regressione sul percorso ATS veloce esistente.
 - [ ] Modulo `evaluate` verificato solo a livello di sintassi/wiring, non con una vera chiamata
       Anthropic (nessuna `ANTHROPIC_API_KEY` nell'ambiente di build) — vedi `modules/evaluate` e
       `modules/pipeline` sopra per come verificarla in locale
@@ -611,7 +831,24 @@ route reale sopra queste tabelle.
       Gmail (`modules/gmail`) a una riga qui. Semplificazioni dichiarate: nessuno storico dei
       follow-up già inviati (vedi sezione `modules/applications` sopra), e un vero feed di
       "variazioni di stato" resta fuori (nessuna tabella di audit sulle transizioni ancora).
-- [ ] Tutto il resto oltre la Fase 3: vedi [ROADMAP-APP.md](../ROADMAP-APP.md)
+- [x] Fase 4 completa lato applicativo: kanban tracker, feedback loop (Fase 4.3 —
+      `modules/swipes/insights.mjs`), Analytics (`modules/analytics`) e Settings
+      (`modules/settings`) — vedi le sezioni sopra e `swipe-web/README.md` per il dettaglio
+      frontend. Verificato end-to-end con Playwright reale contro Postgres reale, inclusi due bug
+      reali trovati e corretti durante la verifica (vedi `swipe-web/README.md`'s changelog e la
+      sezione `modules/swipes/insights.mjs` sopra). Restano aperti: touch reale su device fisico,
+      "save for later" che risorge dopo N giorni.
+- [x] Fase 5 iniziata (backend): classificatore auto/assistito/manuale (`modules/apply-analysis`
+      + `lib/headless-browser.mjs`) — euristica per-vendor + ispezione Playwright del form reale,
+      verificato dal vivo su 3 casi reali distinti (Greenhouse → `assisted`, Lever → `manual` con
+      hCaptcha reale, Workday → `manual` istantaneo via euristica), 2 bug reali trovati e corretti
+      nel farlo (vedi sezioni `lib/headless-browser.mjs` e `modules/apply-analysis` sopra). **Non
+      ancora fatto:** wiring nel flusso swipe di `swipe-web/`, rilevamento multi-step, mappatura
+      campo→profilo (quella resta Fase 6/7), euristica di Livello 1 per provider oltre
+      workday/linkedin.
+- [ ] Tutto il resto oltre la Fase 5: Fase 6
+      (tailoring documenti), Fase 7 (one-click apply), Fase 9 (hardening/deploy) — vedi
+      [ROADMAP-APP.md](../ROADMAP-APP.md)
 
 ## Vulnerabilità note (npm audit)
 

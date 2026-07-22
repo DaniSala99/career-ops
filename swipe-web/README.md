@@ -75,10 +75,22 @@ error, check the terminal for the real port and update `AUTH_TRUSTED_ORIGINS` to
   `POST /applications` itself, which meant the digest email's one-click
   "interested" link (a different client hitting the same `createSwipe`) never
   created an application — that inconsistency is what moved the logic server-side.
-- **Tracker** (`src/pages/TrackerPage.tsx`) — lists `GET /applications` (already
-  joined with each job — company/title/url) and lets the status be changed via a
-  plain `<select>`, `PATCH`-ing `/applications/:id`. No kanban board yet — a flat
-  table is the whole of this pass.
+- **Tracker — kanban board** (`src/pages/TrackerPage.tsx`, Fase 4.4) — `GET /applications`
+  grouped into columns by status: six forward-funnel columns (evaluated → applied →
+  responded → interview → offer → hired) plus a collapsed "Chiuse" section for the
+  three terminal-negative statuses (rejected/discarded/skip) — nine equally-weighted
+  columns would mostly just be scrolled past. Cards are `draggable`; dropping one on
+  a column `PATCH`es `/applications/:id` with that column's status. A per-card
+  `<select>` is kept as an accessible/mobile fallback — dragging a native
+  `draggable` div between columns on an actual touchscreen is untested (see "not
+  here yet" below), so the dropdown always works regardless.
+  **A real bug caught building this, not a hypothetical:** the drop-handler factory
+  (`handleDrop(status)`, called inline as `onDrop={handleDrop(status)}` during
+  render) called `setDragOverColumn(null)` in its own body instead of inside the
+  closure it returns — a `setState` call during render, which React re-renders in
+  response to, calling the same factory again, looping forever ("Too many
+  re-renders", caught by a real Playwright run, not a lint pass). Fixed by moving
+  the `setState` inside the returned event handler.
 - **Score detail (tap-to-flip)** (`SwipeCard.tsx`) — tapping the card (framer-motion's
   own `onTap` gesture, not `onClick` — it coexists with `drag` on the same element
   instead of firing on every drag release) flips it to show the full evaluation
@@ -97,6 +109,45 @@ error, check the terminal for the real port and update `AUTH_TRUSTED_ORIGINS` to
   Worth flagging back to `server/` — either something should start writing
   structured per-block data into it, or the column should be dropped as dead
   weight, but that's a backend decision, not fixed here.
+- **Feedback loop** (`src/components/FeedbackBanner.tsx`, `src/components/ReasonPicker.tsx`,
+  Fase 4.3) — every 3rd left-swipe (`SwipePage.tsx`'s `REASON_PROMPT_EVERY`, an
+  in-memory counter that resets on reload — deliberately a light touch, not every
+  discard) shows a small overlay asking why, with a "Salta" escape hatch always
+  available; the reason (`seniority`/`location`/`salary`/`company`/`other`) rides
+  along on the same `POST /swipes` call the direction already used
+  (`swipes.reason`, a column that already existed — see `server/README.md`'s
+  `modules/swipes/insights.mjs`). A banner above the deck polls
+  `GET /swipes/insights` after every discard and, only once the server decides one
+  reason is both frequent and dominant, offers a single concrete action:
+  "Applica" either `PATCH`es the user's first active search profile directly
+  (`remotePolicy`/`companyBlacklist` cases) or — for `salary`/`seniority`, where no
+  single value is inferrable from a discard count — jumps to the Settings screen
+  instead of guessing one. The suggestion logic itself lives server-side
+  (`insights.mjs`); this component only renders what it returns.
+- **Analytics** (`src/pages/AnalyticsPage.tsx`, Fase 4) — stat tiles (offers
+  evaluated, avg score, applications tracked, total swipes) plus two bar charts
+  reading `GET /analytics/summary`: a funnel-by-status chart using the dataviz
+  skill's validated ordinal blue ramp (one hue, light→dark per stage — evaluated
+  is lightest, hired is darkest) and a swipe-outcomes chart reusing the same
+  green/red/blue already established for the swipe card's own badges (`--like`/
+  `--nope`/`--super`, plus a new `--save` orange) for visual consistency between
+  the two screens. Every bar is directly labeled with its category name and count
+  (not a legend box) — the skill's accessibility pass allows direct labels in
+  place of a legend for ≤4 series, and satisfies it regardless of the bar-fill
+  color's own contrast.
+  **A real bug caught via a live screenshot, not a hypothetical:** the bar fill
+  (`.bar-row-fill`) is a `<span>`, and the CSS `width` property has no effect on a
+  non-replaced *inline* element — every bar rendered as an empty gray track with
+  no colored fill at all, regardless of its `width: X%` inline style, until
+  `display: block` was added.
+- **Settings** (`src/pages/SettingsPage.tsx`, Fase 4) — two sections: user
+  preferences (timezone, digest hour, digest on/off, LLM spend tier — `GET`/
+  `PATCH /me`, `server/README.md`'s `modules/settings`, which reactively
+  re-registers the user's BullMQ scheduler on save) and search-profile management
+  (create/edit/delete, with an add/remove chip editor —
+  `src/components/TagListEditor.tsx` — for titles/locations/blacklist/
+  deal-breakers). This is also where the feedback banner's "Vai alle
+  Impostazioni" shortcut lands for reasons with no auto-applicable action.
 
 ## Verified
 
@@ -149,14 +200,43 @@ no swipe recorded — `drag` was off); tapping again flips back to the front, an
 normal button-triggered swipe afterwards still records correctly (no regression
 from adding `onTap` alongside `drag` on the same element).
 
+## Verified (kanban, feedback loop, Analytics, Settings — this session)
+
+Driven end-to-end with a real Playwright browser against the real `server/` API
+and Postgres, with real seeded data (evaluations, swipes with reasons,
+applications at several statuses) rather than placeholders:
+
+- **Kanban** — the funnel columns rendered the right counts and cards for real
+  application rows; a real `dragTo()` (native HTML5 drag, not a button click)
+  moved a card from "Valutate" to "Colloquio" and the column counts updated
+  correctly after the `PATCH`. Caught and fixed the "Too many re-renders" bug
+  described above in the process.
+- **Feedback loop** — 3 real left-swipes with `reason: 'location'` on real jobs
+  produced the expected banner; clicking "Applica" in the real UI `PATCH`ed the
+  user's active search profile's `remotePolicy` to `'remote'` (confirmed with a
+  direct Postgres query, not just the API response); a second real bug was
+  caught here too — the first version of the server-side suggestion logic
+  never checked whether its own suggestion had already been applied, so the
+  same banner kept reappearing every reload even after "Applica" — fixed by
+  having `insights.mjs` check the current active profile before suggesting
+  (see `server/README.md`'s `modules/swipes/insights.mjs`).
+- **Analytics** — real stat tiles and bar charts rendered against real
+  aggregated data; caught and fixed the `<span>`-width bug described above via
+  an actual screenshot showing empty gray tracks with no colored fill.
+- **Settings** — user-prefs form round-trips through `GET`/`PATCH /me` (a
+  toggle produced a real "Salvato ✓" confirmation); search-profile chip editor
+  (titles/locations/blacklist/deal-breakers) rendered real data from two
+  existing profiles.
+- **Header nav** — adding two more nav buttons (Statistiche/Impostazioni)
+  exposed a pre-existing layout bug at a 420px mobile viewport: the title
+  wrapped letter-by-letter ("career-\nops\nswipe") because the nav, sized to 5
+  buttons + logout, squeezed it instead of wrapping to its own line. Fixed with
+  `flex-wrap: wrap` on `.app-header` (the title keeps its natural width on line
+  1, the nav wraps to line 2 instead of shrinking the title) — a real screenshot
+  confirmed the fix, not just the CSS reasoning.
+
 ## What's not here yet (honest gaps, not silent ones)
 
-- **No feedback loop** (roadmap Fase 4.3 — swipe patterns adjusting ranking weights).
-  Every swipe is recorded, nothing reads it back yet beyond `listTopEvaluations`'s
-  own already-swiped exclusion.
-- **Tracker is a flat table, not the kanban** the roadmap describes for Fase 4.4.
-- **No Analytics/Settings screens** (`stats.mjs`/`analyze-patterns.mjs` equivalents,
-  digest hour/search-profile editing) — Fase 4 items still open.
 - **"Save for later" doesn't resurface** — the roadmap describes a "riproposta dopo N
   giorni con liveness ri-verificata"; today a `save` swipe is recorded identically to
   any other decision and never comes back into the deck. No backend support for that
@@ -164,3 +244,14 @@ from adding `onTap` alongside `drag` on the same element).
 - **PWA-specific bits** (installability manifest, offline shell, push notifications)
   aren't wired — this is currently "a Vite React app", not yet "a PWA" in the strict
   sense, despite the stack choice being made with that target in mind.
+- **Real touchscreen input still untested** — the kanban's native drag-and-drop and
+  the swipe deck's drag gesture are both verified via mouse/Playwright
+  (`dragTo()`/mouse-move simulation) only; a real phone/tablet's touch handling
+  (multi-touch, scroll-vs-drag disambiguation) is its own class of gotcha, per the
+  existing note on the swipe deck below.
+- **Feedback loop is a single-suggestion-at-a-time signal**, not a ranking-weight
+  adjuster — the roadmap's fuller vision (Fase 4.3) describes swipe patterns
+  adjusting ranking weights per-user; what's built is the simpler, more literal
+  version from the roadmap's own example ("hai scartato 5 offerte on-site: escludo
+  on-site?") — a reason→field suggestion the user applies explicitly, not an
+  automatic weight adjustment.

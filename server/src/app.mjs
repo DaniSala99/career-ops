@@ -6,6 +6,7 @@ import { checkDatabaseConnection, closeDatabaseConnection } from './db/client.mj
 import { checkRedisConnection, closeRedisConnection } from './redis.mjs';
 import scanRoutes from './modules/scan/routes.mjs';
 import livenessRoutes from './modules/liveness/routes.mjs';
+import { closeHeadlessBrowser } from './lib/headless-browser.mjs';
 import evaluateRoutes from './modules/evaluate/routes.mjs';
 import authRoutes from './modules/auth/routes.mjs';
 import searchProfilesRoutes from './modules/search-profiles/routes.mjs';
@@ -13,6 +14,9 @@ import swipesRoutes from './modules/swipes/routes.mjs';
 import swipeActionsRoutes from './modules/swipes/actions-routes.mjs';
 import emailEventsRoutes from './modules/email-events/routes.mjs';
 import applicationsRoutes from './modules/applications/routes.mjs';
+import settingsRoutes from './modules/settings/routes.mjs';
+import analyticsRoutes from './modules/analytics/routes.mjs';
+import applyAnalysisRoutes from './modules/apply-analysis/routes.mjs';
 
 export function buildApp() {
   const app = Fastify({
@@ -59,9 +63,12 @@ export function buildApp() {
   app.register(swipeActionsRoutes, { prefix: '/digest-actions' }); // public — token-gated, see actions-routes.mjs
   app.register(emailEventsRoutes, { prefix: '/email-events' });
   app.register(applicationsRoutes, { prefix: '/applications' });
+  app.register(settingsRoutes, { prefix: '/me' });
+  app.register(analyticsRoutes, { prefix: '/analytics' });
+  app.register(applyAnalysisRoutes, { prefix: '/apply-analysis' });
 
   app.addHook('onClose', async () => {
-    await Promise.all([closeDatabaseConnection(), closeRedisConnection()]);
+    await Promise.all([closeDatabaseConnection(), closeRedisConnection(), closeHeadlessBrowser()]);
   });
 
   return app;

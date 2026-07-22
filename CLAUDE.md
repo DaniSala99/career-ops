@@ -34,22 +34,37 @@ made (D1-D5+).
    the three actual external calls (Anthropic, Resend, a completed Google OAuth consent flow)
    have ever been verified with real credentials — no keys in the build environment, and
    Google's flow needs a human-driven browser redirect that can't happen headlessly anyway.
-   A first slice of Fase 4 (the swipe UI) now exists too, in `swipe-web/` (Vite + React +
-   TypeScript + framer-motion — a new sibling directory to `server/`, deliberately separate from
-   the upstream `web/` single-user local-first UI, see swipe-web/README.md and server/DECISIONS.md
-   D1/D3): auth, a draggable swipe deck reading `GET /evaluate` (real mouse-drag verified, not
-   just button clicks — this caught and fixed two real bugs, a missing `user-select: none` and a
-   missing `z-index` that made the draggable card visually unreachable), a tap-to-flip score
-   detail view rendering the full report as markdown, and a flat tracker table — all verified
-   end-to-end with a real Playwright browser against the real API and Postgres. Still open in
-   swipe-web/: the feedback loop, the kanban tracker, Analytics/Settings screens, real touchscreen
-   testing (only mouse-drag verified), and real PWA installability. See `server/README.md`'s
-   checklist for what's still open on the backend: a Playwright fallback for inconclusive liveness
-   checks, per-domain rate-limit throttling, a settings route that would call
-   `bootstrapSchedulers()` reactively. See `ROADMAP-APP-V2.md` for the consolidated, up-to-date
-   state/decisions/open-doubts audit and the reordered next-steps plan — check it (and both
-   READMEs) fresh each session rather than trusting this note, since those are the one place this
-   can't silently drift.
+   Fase 4 (the swipe UI, `swipe-web/` — Vite + React + TypeScript + framer-motion, a sibling
+   directory to `server/`, deliberately separate from the upstream `web/` single-user local-first
+   UI, see swipe-web/README.md and server/DECISIONS.md D1/D3) is now **complete on the app side**:
+   auth, a draggable swipe deck reading `GET /evaluate` (real mouse-drag verified), a tap-to-flip
+   score detail view, a kanban tracker (real HTML5 drag-and-drop verified, plus a `<select>`
+   fallback for untested touch devices), a feedback-loop banner (Fase 4.3 — surfaces a suggested
+   search-profile edit after enough same-reason discards, applies it on click), an Analytics
+   screen (funnel + swipe-outcome bar charts), and a Settings screen (digest prefs + search-profile
+   editing) — all verified end-to-end with a real Playwright browser against the real API and
+   Postgres, which caught and fixed 3 real bugs along the way (an infinite re-render loop in the
+   kanban drop handler, an invisible bar-chart fill from an inline-element `width` bug, and a
+   feedback suggestion that never retired itself after being applied — see swipe-web/README.md and
+   server/README.md's `modules/swipes/insights.mjs` for details). Still open: real touchscreen
+   testing (only mouse/Playwright verified), real PWA installability, and "save for later"
+   resurfacing. All three backend polish items from the prior next-steps list are also done: a
+   Playwright fallback for inconclusive liveness checks (`modules/liveness/browser-fallback.mjs`),
+   per-domain (per-ATS-provider) scan throttling (`modules/scan/run-scan.mjs`), and a reactive
+   `/me` settings route that re-registers a user's BullMQ scheduler immediately instead of needing
+   a manual resync (`modules/settings`). Fase 5 (the auto/assisted/manual apply classifier) has its
+   **backend now built and verified** too: `modules/apply-analysis` combines a zero-cost per-vendor
+   heuristic with a Playwright form inspection, verified live against 3 real, distinct cases
+   (Greenhouse → assisted, Lever → manual with a real hCaptcha challenge confirmed, Workday →
+   manual via heuristic alone) — this also caught and fixed 2 real bugs, one in the classifier
+   itself (an invisible reCAPTCHA badge was wrongly forcing 'manual') and one in the new shared
+   headless-browser singleton (`lib/headless-browser.mjs`) that didn't detect a dead browser
+   process and needed an `isConnected()` health check. Not yet done in Fase 5: wiring the
+   classifier into the swipe flow, multi-step-form detection, and broader provider coverage (only
+   3 of 57 providers tested against real pages so far). See `ROADMAP-APP-V2.md` for the
+   consolidated, up-to-date state/decisions/open-doubts audit and the reordered next-steps plan —
+   check it (and both READMEs) fresh each session rather than trusting this note, since those are
+   the one place this can't silently drift.
 
 Note: this section lives in `CLAUDE.md` (not `modes/_custom.md`) specifically so it travels with
 `git clone`/Codespaces — `modes/_custom.md` is gitignored (local-machine-only by design, see its

@@ -19,6 +19,20 @@ export function getProviders() {
 }
 
 /**
+ * Which provider an entry resolves to, without making any network call —
+ * used to bucket entries by shared host before fetching (run-scan.mjs's
+ * per-provider throttling), since resolveProvider() itself is synchronous
+ * and safe to call ahead of the actual fetch.
+ * @param {object} entry
+ * @param {Map<string, object>} providers
+ * @returns {string} the provider id, or 'unresolved' if none matched/errored
+ */
+export function resolveProviderId(entry, providers) {
+  const resolved = resolveProvider(entry, providers);
+  return resolved?.provider?.id ?? 'unresolved';
+}
+
+/**
  * Fetch raw listings for one portals.yml-shaped entry via its resolved provider.
  * @param {object} entry - {name, careers_url, api?, provider?}
  * @param {Map<string, object>} providers - from getProviders()

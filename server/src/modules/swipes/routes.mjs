@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { requireAuth } from '../auth/require-auth.mjs';
 import { createSwipe, listSwipes } from './repo.mjs';
+import { getDiscardInsights } from './insights.mjs';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -27,5 +28,10 @@ export default async function swipesRoutes(app) {
 
   app.get('/', async (request) => {
     return listSwipes(request.userId);
+  });
+
+  // The Fase 4.3 feedback-loop signal — see insights.mjs for the thresholds.
+  app.get('/insights', async (request) => {
+    return getDiscardInsights(request.userId);
   });
 }

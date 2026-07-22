@@ -1,12 +1,23 @@
 import { fingerprintText } from '../../../../fingerprint-core.mjs';
 import { loadTrackedCompanies } from './portals-source.mjs';
-import { getProviders, fetchEntryJobs } from './providers.mjs';
+import { getProviders, fetchEntryJobs, resolveProviderId } from './providers.mjs';
 import { upsertJob } from './jobs-repo.mjs';
 
-const CONCURRENCY = 5; // gentler default than scan.mjs's 10 — this hits the same
-// public ATS APIs, and until a shared cross-user rate limiter exists (ROADMAP-APP.md
-// Fase 2.2 "cortesia") a lower default reduces the chance of tripping a provider's
-// rate limit while multiple users' scans could eventually run close together.
+// Per-PROVIDER concurrency, not a single global cap (roadmap Fase 2.2's
+// "cortesia" gap, previously just a flat CONCURRENCY=5 across every entry
+// regardless of target). Most entries under the same provider id hit the
+// SAME shared ATS host — every Greenhouse-hosted company's board lives on
+// api.greenhouse.io/boards-api.greenhouse.io, every Lever company on
+// api.lever.co, etc. — so a flat global cap of 5 could still put 5
+// concurrent requests on ONE host if a scan happened to draw 5 Greenhouse
+// entries in a row, while doing nothing to slow down a shared host once
+// multiple users' scans start overlapping. Bucketing by provider id (a
+// synchronous, no-network resolveProviderId() call) is a pragmatic proxy for
+// "which host" without parsing/duplicating each provider's own URL-building
+// logic (providers/ is reused as-is per DECISIONS.md D3, not modified here)
+// — different providers' buckets run fully in parallel (different hosts),
+// each bucket internally capped at PER_PROVIDER_CONCURRENCY.
+const PER_PROVIDER_CONCURRENCY = 3;
 
 function normalizeListing(raw, entry, providerId) {
   return {
@@ -49,9 +60,23 @@ export async function runScan() {
   const entries = loadTrackedCompanies();
   const providers = await getProviders();
 
-  const perEntryResults = await mapWithConcurrency(entries, CONCURRENCY, (entry) =>
-    fetchEntryJobs(entry, providers),
+  // Bucket by provider id first (no network call — see PER_PROVIDER_CONCURRENCY's
+  // comment above), then fetch each bucket with its own concurrency limit.
+  // Buckets themselves run in parallel (different hosts); only entries
+  // sharing a host are throttled against each other.
+  const buckets = new Map();
+  for (const entry of entries) {
+    const providerId = resolveProviderId(entry, providers);
+    if (!buckets.has(providerId)) buckets.set(providerId, []);
+    buckets.get(providerId).push(entry);
+  }
+
+  const bucketResults = await Promise.all(
+    [...buckets.values()].map((bucketEntries) =>
+      mapWithConcurrency(bucketEntries, PER_PROVIDER_CONCURRENCY, (entry) => fetchEntryJobs(entry, providers)),
+    ),
   );
+  const perEntryResults = bucketResults.flat();
 
   const summary = {
     entriesScanned: entries.length,

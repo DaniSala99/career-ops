@@ -6,6 +6,10 @@
 > ogni scelta presa nel farlo, ogni dubbio/rischio/cosa-da-testare-in-locale ancora aperta, e
 > un piano dei prossimi passi che tiene conto di tutto questo. Scritto dopo aver completato
 > Fase 1, Fase 2, Fase 3+3b, Fase 8 e una prima fetta di Fase 4 — vedi commit/sessioni precedenti.
+> **Aggiornato dopo una sessione successiva** che ha completato Fase 4 (kanban, feedback loop,
+> Analytics, Settings), chiuso tutte e tre le rifiniture backend aperte (fallback Playwright
+> liveness, throttling per dominio, route impostazioni reattiva) e avviato il backend di Fase 5
+> (classificatore auto/assistito/manuale) — vedi §1/§3/§4 sotto per il dettaglio.
 >
 > **Aggiornalo, non duplicarlo:** i dettagli di verifica end-to-end vivono nei rispettivi
 > `server/README.md` / `swipe-web/README.md` / `server/DECISIONS.md` — qui c'è solo la sintesi
@@ -16,12 +20,12 @@
 
 | Fase | Stato | Verificato come | Cosa manca |
 |---|---|---|---|
-| **Fase 1** — backend, DB, auth, scan/liveness/evaluate/search-profiles | ✅ completa | End-to-end contro Postgres reale; scan reale (5288 offerte); liveness reale; evaluate fino al confine Anthropic (`401 invalid x-api-key`, nessuna chiave reale nell'ambiente) | Verifica con una vera `ANTHROPIC_API_KEY` (mai fatta finora — nessuna chiave in questo ambiente) |
-| **Fase 2** — scheduler giornaliero (BullMQ) | ✅ completa | Scheduler registrati, run reale del worker fino ad Anthropic | Throttling per dominio (solo concorrenza globale oggi), route "impostazioni" reattiva per `bootstrapSchedulers()` |
+| **Fase 1** — backend, DB, auth, scan/liveness/evaluate/search-profiles | ✅ completa | End-to-end contro Postgres reale; scan reale (5292 offerte, throttling per-provider); **fallback Playwright per liveness verificato dal vivo**; evaluate fino al confine Anthropic (`401 invalid x-api-key`, nessuna chiave reale nell'ambiente) | Verifica con una vera `ANTHROPIC_API_KEY` (mai fatta finora — nessuna chiave in questo ambiente) |
+| **Fase 2** — scheduler giornaliero (BullMQ) | ✅ completa | Scheduler registrati, run reale del worker fino ad Anthropic; route "impostazioni" reattiva (`modules/settings`) verificata end-to-end; **throttling per-provider** (`run-scan.mjs`) verificato con uno scan reale | — |
 | **Fase 3 + 3b** — digest mail, swipes, Gmail | ✅ completa | Digest fino al confine Resend reale (`validation_error`); Gmail OAuth fino a un vero URL `accounts.google.com` | Dominio con SPF/DKIM/DMARC (setup account, non codice); consenso OAuth Google reale mai completato (serve un browser umano + Console Google Cloud reale) |
 | **Fase 8** — tracker (`applications`) | ✅ completa, anticipata rispetto al piano originale | CRUD completo verificato end-to-end; entrambi i consumer (digest, Gmail matching) collegati e verificati | Nessuno storico follow-up (`followup-cadence.mjs` non portato); nessun vero feed "variazioni di stato" |
-| **Fase 4** — swipe UI (`swipe-web/`) | 🟡 prima fetta fatta | Auth, swipe deck (drag reale via mouse verificato, non solo bottoni), tap-to-flip detail view, tracker flat — tutto verificato con Playwright reale contro Postgres reale | Feedback loop (4.3), kanban (4.4), Analytics/Settings, PWA reale, **touch reale su device mai testato** |
-| **Fase 5** — classificatore auto/assistito/manuale | ⬜ non iniziata | — | Tutto |
+| **Fase 4** — swipe UI (`swipe-web/`) | ✅ completa lato applicativo | Auth, swipe deck (drag reale via mouse verificato), tap-to-flip, **kanban tracker (drag-and-drop reale verificato)**, **feedback loop (4.3)**, **Analytics**, **Settings** — tutto verificato con Playwright reale contro Postgres reale, inclusi 3 bug reali trovati e corretti nel farlo (vedi `swipe-web/README.md`) | PWA reale, **touch reale su device mai testato**, "save for later" non risorge ancora |
+| **Fase 5** — classificatore auto/assistito/manuale | 🟡 backend iniziato | Euristica per-vendor (Livello 1) + ispezione Playwright del form reale (Livello 2), verificato dal vivo su 3 casi reali distinti (Greenhouse → `assisted`, Lever → `manual` con hCaptcha reale confermato, Workday → `manual` via euristica), 2 bug reali trovati e corretti (vedi `server/README.md`'s `modules/apply-analysis`/`lib/headless-browser.mjs`) | Wiring nel flusso swipe di `swipe-web/`, rilevamento multi-step, mappatura campo→profilo (Fase 6/7), euristica di Livello 1 per provider oltre workday/linkedin |
 | **Fase 6** — tailoring documenti (LaTeX/HTML/PDF) | ⬜ non iniziata | — | Tutto (i renderer CLI esistono già, manca l'orchestrazione backend) |
 | **Fase 7** — one-click apply | ⬜ non iniziata | — | Tutto |
 | **Fase 9** — hardening/deploy | ⬜ non iniziata | — | Tutto |
@@ -69,6 +73,11 @@ sessione insieme al resto.
 - [ ] **`AUTH_TRUSTED_ORIGINS`** in `server/.env` assume che Vite prenda la porta 5173 — se
       occupata, Vite ne sceglie un'altra silenziosamente e il login dalla UI fallisce con un
       errore poco chiaro finché non si aggiorna la variabile.
+- [ ] **`modules/apply-analysis` testato solo su Greenhouse/Lever/Workday reali** (i 3 casi
+      disponibili in questo ambiente) — gli altri 54 provider di `providers/` non sono mai stati
+      ispezionati dal vivo. Il fallback conservativo (Livello 2 per tutto ciò che non è
+      workday/linkedin) dovrebbe restare sicuro anche per loro, ma non è stato verificato caso per
+      caso — da fare quando si estende la Fase 5.
 
 ### Decisioni da prendere (non bloccanti, ma non ancora prese)
 
@@ -86,6 +95,14 @@ sessione insieme al resto.
 - [ ] **Nessun vero feed "variazioni di stato"** nel digest — solo le risposte Gmail classificate.
       Servirebbe una tabella di audit sulle transizioni di `applications.status` per farlo bene
       senza rischiare falsi positivi (una nota modificata non è un cambio di stato).
+- [ ] **`modules/apply-analysis` non è collegato al flusso swipe** — oggi è una route a sé
+      (`POST /apply-analysis/:jobId`), da chiamare esplicitamente. Il punto di integrazione naturale
+      sarebbe lo stesso posto dove `swipes/repo.mjs`'s `createSwipe` già crea un'application su
+      swipe destra/su (vedi `server/README.md`'s `modules/swipes`) — non fatto in questa sessione
+      per restare dentro lo scope "solo backend" di Fase 5 mentre si esauriva il budget di sessione.
+- [ ] **`submitButtonLabels` nell'inventario di `form-inspector.mjs` include rumore** (bottoni di
+      banner cookie "Accept"/"Deny", non del form) — utile solo come inventario grezzo per debug,
+      da non trattare come segnale affidabile finché non viene filtrato meglio.
 
 ### Rischi/gap noti, a bassa urgenza ma da non dimenticare
 
@@ -95,27 +112,43 @@ sessione insieme al resto.
 - **`npm audit`**: 4 vulnerabilità moderate in una dipendenza transitiva di `drizzle-kit`
   (solo tooling locale, non codice di produzione) — non fixabile senza un downgrade rotto,
   da rivalutare quando `drizzle-kit` aggiorna la dipendenza a monte.
-- **Nessun lavoro di questa roadmap è ancora committato in git.** `git status` mostra 12 file
-  modificati + 2 cartelle nuove (`server/src/modules/applications/`, `swipe-web/` intera) tutti
-  ancora nel working tree. Non è stato commesso perché non richiesto esplicitamente — ma è la
-  prima cosa da valutare con l'utente prima di continuare ad accumulare altro lavoro non salvato.
+- **Aggiornato:** il lavoro che questa nota segnalava come non committato lo è stato nel
+  frattempo (commit `32b48f7`, `88f4452`) prima dell'inizio di questa sessione — `git status`
+  era pulito quando questa sessione è partita. Il lavoro di *questa* sessione (Fase 4 completa,
+  rifiniture backend, Fase 5 iniziata) è stato committato e pushato su richiesta esplicita
+  dell'utente a fine sessione — vedi il commit corrispondente per l'elenco file.
+- **Due bug reali trovati e corretti durante questa sessione, entrambi con causa non ovvia:**
+  (1) `TrackerPage.tsx`'s `handleDrop` chiamava `setState` nel corpo della funzione factory
+  invocata durante il render (`onDrop={handleDrop(status)}`), non dentro la closure restituita —
+  loop di re-render infinito ("Too many re-renders"), catturato da un vero test Playwright, non da
+  un lint. (2) il singleton del browser headless condiviso (`lib/headless-browser.mjs`) cachava
+  per sempre il browser risolto senza mai controllare `isConnected()` — sotto pressione di memoria
+  il processo Chromium può morire da solo, e ogni chiamata successiva falliva silenziosamente
+  finché non è stato aggiunto un controllo di salute + rilancio. Entrambi i dettagli completi sono
+  nelle sezioni pertinenti di `swipe-web/README.md` e `server/README.md`.
 
 ## 4. Prossimi passi — ordine consigliato
 
 Aggiorna l'ordine "MVP" del documento originale (§4) alla luce di cosa è stato fatto:
 
-1. **Decidere sul lavoro non committato** (vedi sopra) — prima di aggiungere altro.
-2. **Completare Fase 4** (chiude l'MVP originale, Fasi 1→2→3→4):
-   - Kanban tracker (4.4) al posto della tabella piatta
-   - Feedback loop (4.3) — gli swipe scartati aggiustano i criteri di ranking
-   - Analytics/Settings screens
-   - Test touch reale su device fisico
-3. **Rifiniture backend aperte** (basso rischio, indipendenti, nessun impatto sul frontend):
-   - Fallback Playwright per liveness `uncertain`
-   - Throttling per dominio verso gli ATS
-   - Route "impostazioni" che richiami `bootstrapSchedulers()` reattivamente
-4. **Fase 5 — classificatore auto/assistito/manuale**: euristica per-vendor ATS + ispezione
-   Playwright del form. Prossima fase "grande" del piano originale, propedeutica a Fase 6/7.
+1. ~~Decidere sul lavoro non committato~~ — fatto (vedi §3): era già committato quando questa
+   sessione è partita.
+2. ~~Completare Fase 4~~ — fatto in questa sessione: kanban tracker (4.4, drag-and-drop reale +
+   fallback `<select>`), feedback loop (4.3, come suggerimento singolo applicabile — non un
+   aggiustamento automatico dei pesi di ranking, vedi `swipe-web/README.md`), Analytics e
+   Settings screens, tutto verificato con Playwright reale. **Ancora aperto:** test touch reale
+   su device fisico (non fattibile in questo ambiente), "save for later" che risorge.
+3. ~~Rifiniture backend aperte~~ — tutte e tre fatte in questa sessione: ~~fallback Playwright per
+   liveness `uncertain`~~ (`modules/liveness/browser-fallback.mjs`, riusa `liveness-browser.mjs`
+   invariato, verificato dal vivo), ~~throttling per dominio verso gli ATS~~ (`run-scan.mjs`,
+   raggruppamento per provider id, verificato con uno scan reale su 100 aziende), ~~route
+   "impostazioni" reattiva~~ (`modules/settings`).
+4. 🟡 **Fase 5 — classificatore auto/assistito/manuale**: backend fatto in questa sessione
+   (`modules/apply-analysis`, euristica per-vendor + ispezione Playwright, verificato su 3 casi
+   reali). **Resta da fare:** wiring nel flusso swipe (`swipe-web/`), rilevamento multi-step,
+   euristica di Livello 1 per provider oltre workday/linkedin, e — cosa più importante —
+   verificare il classificatore su un campione più ampio di provider reali prima di fidarsene
+   in produzione (oggi testato su 3 dei 57 provider disponibili).
 5. **Fase 6 — tailoring documenti** (CV/cover letter LaTeX/HTML, ingestione PDF).
 6. **Fase 7 — one-click apply** (solo con gate umano esplicito, mai automatico — vedi i rischi
    §3 del documento originale: ToS ATS, CAPTCHA, doppia application).
