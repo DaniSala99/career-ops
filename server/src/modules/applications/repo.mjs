@@ -1,6 +1,18 @@
 import { and, desc, eq, lte, sql } from 'drizzle-orm';
 import { db } from '../../db/client.mjs';
-import { applications, jobs } from '../../db/schema.mjs';
+import { applications, jobs, applyAnalyses } from '../../db/schema.mjs';
+
+// A light projection of apply_analyses (Fase 5) for the tracker list/detail
+// views — just the verdict, not the full formInventory JSON blob (that stays
+// behind GET /apply-analysis/:jobId's own on-demand detail view). LEFT JOINed
+// because most jobs won't have an analysis yet (it's only triggered on a
+// right/up swipe — see swipes/repo.mjs), so this is null, not missing.
+const applyAnalysisProjection = {
+  mode: applyAnalyses.mode,
+  atsVendor: applyAnalyses.atsVendor,
+  hasCaptcha: applyAnalyses.hasCaptcha,
+  requiresLogin: applyAnalyses.requiresLogin,
+};
 
 // Scoping every read/write to (id AND userId) together — same pattern as
 // search-profiles/repo.mjs — so another user's application 404s exactly like
@@ -22,12 +34,18 @@ export async function getApplication(userId, id) {
  */
 export async function getApplicationWithJob(userId, id) {
   const [row] = await db
-    .select({ application: applications, job: jobs })
+    .select({ application: applications, job: jobs, applyAnalysis: applyAnalysisProjection })
     .from(applications)
     .innerJoin(jobs, eq(applications.jobId, jobs.id))
+    .leftJoin(applyAnalyses, eq(applyAnalyses.jobId, jobs.id))
     .where(and(eq(applications.id, id), eq(applications.userId, userId)))
     .limit(1);
-  return row ?? null;
+  if (!row) return null;
+  // A LEFT JOIN with no match still returns a row shaped like the
+  // projection, every field null — collapse that to a plain `null` so the
+  // caller can do a simple truthy check instead of "is every field null".
+  if (row.applyAnalysis && row.applyAnalysis.mode === null) row.applyAnalysis = null;
+  return row;
 }
 
 export async function getApplicationByUserAndJob(userId, jobId) {
@@ -104,12 +122,19 @@ export async function listApplicationsWithJobs(userId, { status } = {}) {
   const conditions = [eq(applications.userId, userId)];
   if (status) conditions.push(eq(applications.status, status));
 
-  return db
-    .select({ application: applications, job: jobs })
+  const rows = await db
+    .select({ application: applications, job: jobs, applyAnalysis: applyAnalysisProjection })
     .from(applications)
     .innerJoin(jobs, eq(applications.jobId, jobs.id))
+    .leftJoin(applyAnalyses, eq(applyAnalyses.jobId, jobs.id))
     .where(and(...conditions))
     .orderBy(desc(applications.updatedAt));
+
+  // See getApplicationWithJob's comment — collapse an all-null LEFT JOIN miss to `null`.
+  for (const row of rows) {
+    if (row.applyAnalysis && row.applyAnalysis.mode === null) row.applyAnalysis = null;
+  }
+  return rows;
 }
 
 /**

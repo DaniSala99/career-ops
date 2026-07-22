@@ -3,6 +3,7 @@ import { db } from '../../db/client.mjs';
 import { swipes } from '../../db/schema.mjs';
 import { createApplication } from '../applications/repo.mjs';
 import { getEvaluationByUserAndJob } from '../evaluate/evaluations-repo.mjs';
+import { triggerApplyAnalysis } from '../apply-analysis/trigger.mjs';
 
 export async function getSwipeByUserAndJob(userId, jobId) {
   const [row] = await db
@@ -31,6 +32,13 @@ export async function getSwipeByUserAndJob(userId, jobId) {
  * swipe's direction never changes after the fact, so if an application was
  * going to be created for it, it already was, the first time.
  *
+ * A right/up swipe also kicks off the Fase 5 apply-analysis classifier
+ * (`apply-analysis/trigger.mjs`) — fire-and-forget, never awaited, so a
+ * multi-second Playwright form inspection never slows down this response.
+ * Centralized here for the same reason as the application-creation above:
+ * every client that can produce a swipe (this app, the digest's one-click
+ * link) gets the analysis triggered the same way.
+ *
  * @returns {Promise<object>} the swipe row, plus `application` when one was
  *   just created (right/up only — never present on left/save or on a repeat
  *   call for an existing swipe).
@@ -44,6 +52,7 @@ export async function createSwipe({ userId, jobId, direction, reason }) {
   if (row && (direction === 'right' || direction === 'up')) {
     const evaluation = await getEvaluationByUserAndJob(userId, jobId);
     const { row: application } = await createApplication(userId, { jobId, evaluationId: evaluation?.id ?? null });
+    triggerApplyAnalysis(jobId);
     return { ...row, application };
   }
 

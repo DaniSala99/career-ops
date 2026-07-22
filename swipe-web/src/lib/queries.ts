@@ -65,3 +65,27 @@ export function updateSearchProfile(id: string, patch: SearchProfileInput): Prom
 export function deleteSearchProfile(id: string): Promise<unknown> {
   return apiFetch(`/search-profiles/${id}`, { method: 'DELETE' });
 }
+
+// Usually unnecessary — a right/up swipe already triggers this server-side,
+// fire-and-forget (see server/README.md's modules/swipes). Exposed for the
+// Tracker's manual "Analizza" action: older applications swiped before this
+// feature existed have no `applyAnalysis` yet, and this re-runs it on demand.
+export function triggerApplyAnalysis(jobId: string): Promise<unknown> {
+  return apiFetch(`/apply-analysis/${jobId}`, { method: 'POST' });
+}
+
+// Fase 6 (document tailoring) — CV-only, markdown-only for now (no LaTeX/
+// HTML/PDF render yet, see server/README.md's modules/tailor). Unlike
+// apply-analysis, this is NOT triggered automatically on a swipe — it calls
+// a premium-tier LLM every time, a cost the user should opt into explicitly
+// per application from the Tracker, not have happen silently for every like.
+export interface TailoredDocument {
+  id: string;
+  content: string;
+  model?: string;
+  costUsd?: number | null;
+}
+
+export function triggerTailorCv(applicationId: string): Promise<TailoredDocument> {
+  return apiFetch<TailoredDocument>(`/tailor/${applicationId}`, { method: 'POST' });
+}

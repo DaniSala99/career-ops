@@ -10,6 +10,9 @@
 > Analytics, Settings), chiuso tutte e tre le rifiniture backend aperte (fallback Playwright
 > liveness, throttling per dominio, route impostazioni reattiva) e avviato il backend di Fase 5
 > (classificatore auto/assistito/manuale) — vedi §1/§3/§4 sotto per il dettaglio.
+> **Aggiornato di nuovo nella stessa giornata:** una continuazione ha collegato Fase 5 al flusso
+> swipe (innesco automatico + badge nel tracker) e avviato Fase 6 (tailoring CV in markdown, con
+> guardrail anti-fabbricazione automatico) — vedi §1/§3/§4 sotto.
 >
 > **Aggiornalo, non duplicarlo:** i dettagli di verifica end-to-end vivono nei rispettivi
 > `server/README.md` / `swipe-web/README.md` / `server/DECISIONS.md` — qui c'è solo la sintesi
@@ -25,8 +28,8 @@
 | **Fase 3 + 3b** — digest mail, swipes, Gmail | ✅ completa | Digest fino al confine Resend reale (`validation_error`); Gmail OAuth fino a un vero URL `accounts.google.com` | Dominio con SPF/DKIM/DMARC (setup account, non codice); consenso OAuth Google reale mai completato (serve un browser umano + Console Google Cloud reale) |
 | **Fase 8** — tracker (`applications`) | ✅ completa, anticipata rispetto al piano originale | CRUD completo verificato end-to-end; entrambi i consumer (digest, Gmail matching) collegati e verificati | Nessuno storico follow-up (`followup-cadence.mjs` non portato); nessun vero feed "variazioni di stato" |
 | **Fase 4** — swipe UI (`swipe-web/`) | ✅ completa lato applicativo | Auth, swipe deck (drag reale via mouse verificato), tap-to-flip, **kanban tracker (drag-and-drop reale verificato)**, **feedback loop (4.3)**, **Analytics**, **Settings** — tutto verificato con Playwright reale contro Postgres reale, inclusi 3 bug reali trovati e corretti nel farlo (vedi `swipe-web/README.md`) | PWA reale, **touch reale su device mai testato**, "save for later" non risorge ancora |
-| **Fase 5** — classificatore auto/assistito/manuale | 🟡 backend iniziato | Euristica per-vendor (Livello 1) + ispezione Playwright del form reale (Livello 2), verificato dal vivo su 3 casi reali distinti (Greenhouse → `assisted`, Lever → `manual` con hCaptcha reale confermato, Workday → `manual` via euristica), 2 bug reali trovati e corretti (vedi `server/README.md`'s `modules/apply-analysis`/`lib/headless-browser.mjs`) | Wiring nel flusso swipe di `swipe-web/`, rilevamento multi-step, mappatura campo→profilo (Fase 6/7), euristica di Livello 1 per provider oltre workday/linkedin |
-| **Fase 6** — tailoring documenti (LaTeX/HTML/PDF) | ⬜ non iniziata | — | Tutto (i renderer CLI esistono già, manca l'orchestrazione backend) |
+| **Fase 5** — classificatore auto/assistito/manuale | ✅ backend completo, collegato al flusso swipe | Euristica per-vendor (Livello 1) + ispezione Playwright del form reale (Livello 2), verificato dal vivo su 3 casi reali distinti (Greenhouse → `assisted`, Lever → `manual` con hCaptcha reale confermato, Workday → `manual` via euristica). **Ora innescato automaticamente da uno swipe destra/su** (fire-and-forget, `modules/apply-analysis/trigger.mjs`) ed esposto nel tracker via LEFT JOIN, verificato dal vivo (swipe → 34ms di risposta → analisi comparsa ~5s dopo). 3 bug reali trovati e corretti in totale | Rilevamento multi-step, mappatura campo→profilo (Fase 6/7), euristica di Livello 1 per provider oltre workday/linkedin (3 di 57 testati dal vivo) |
+| **Fase 6** — tailoring documenti (LaTeX/HTML/PDF) | 🟡 iniziata (CV in markdown) | `modules/tailor` produce un CV canonico tailorizzato in markdown, con guardrail automatico anti-fabbricazione (test di codice, non solo istruzione nel prompt), verificato fino al confine Anthropic reale (`401`) con una JD reale da 7954 caratteri; UI minima nel Tracker (`swipe-web/`'s `TailoredCvModal.tsx`). 1 bug reale trovato e corretto (`apiFetch`: POST senza body rifiutato da Fastify) | Render LaTeX/HTML/PDF (i renderer CLI esistono già, manca l'orchestrazione), cover letter, vista diff prima/dopo |
 | **Fase 7** — one-click apply | ⬜ non iniziata | — | Tutto |
 | **Fase 9** — hardening/deploy | ⬜ non iniziata | — | Tutto |
 
@@ -61,8 +64,12 @@ sessione insieme al resto.
 
 ### Da testare in locale (richiede credenziali reali o un device reale — non fattibile in questo ambiente)
 
-- [ ] **`ANTHROPIC_API_KEY` reale** — l'intera pipeline di valutazione è verificata solo fino al
-      confine della chiamata. Vedi `server/README.md`'s `modules/evaluate` per i passi esatti.
+- [ ] **`ANTHROPIC_API_KEY` reale** — l'intera pipeline di valutazione **e ora anche il tailoring
+      CV** (`modules/tailor`) sono verificate solo fino al confine della chiamata (`401 invalid
+      x-api-key`). Vedi `server/README.md`'s `modules/evaluate`/`modules/tailor` per i passi esatti.
+      Per il tailoring in particolare, una chiave reale permetterebbe anche di verificare che il
+      guardrail anti-fabbricazione (testato finora solo con input sintetici) si comporti bene su
+      un output LLM vero.
 - [ ] **`RESEND_API_KEY` reale** — stesso discorso per il digest.
 - [ ] **Consenso OAuth Google Cloud reale** — richiede una Console Google Cloud vera dell'utente
       e un browser umano per il redirect; la logica che lo consuma (`matchCandidates`,
@@ -95,14 +102,25 @@ sessione insieme al resto.
 - [ ] **Nessun vero feed "variazioni di stato"** nel digest — solo le risposte Gmail classificate.
       Servirebbe una tabella di audit sulle transizioni di `applications.status` per farlo bene
       senza rischiare falsi positivi (una nota modificata non è un cambio di stato).
-- [ ] **`modules/apply-analysis` non è collegato al flusso swipe** — oggi è una route a sé
-      (`POST /apply-analysis/:jobId`), da chiamare esplicitamente. Il punto di integrazione naturale
-      sarebbe lo stesso posto dove `swipes/repo.mjs`'s `createSwipe` già crea un'application su
-      swipe destra/su (vedi `server/README.md`'s `modules/swipes`) — non fatto in questa sessione
-      per restare dentro lo scope "solo backend" di Fase 5 mentre si esauriva il budget di sessione.
+- [x] ~~`modules/apply-analysis` non è collegato al flusso swipe~~ — fatto in questa continuazione:
+      `swipes/repo.mjs`'s `createSwipe` ora innesca `triggerApplyAnalysis` (fire-and-forget) su ogni
+      swipe destra/su, e `GET /applications` espone il verdetto via LEFT JOIN. Verificato dal vivo.
 - [ ] **`submitButtonLabels` nell'inventario di `form-inspector.mjs` include rumore** (bottoni di
       banner cookie "Accept"/"Deny", non del form) — utile solo come inventario grezzo per debug,
       da non trattare come segnale affidabile finché non viene filtrato meglio.
+- [ ] **`extractJdSkills` (riusato da `modules/tailor` e `modules/pipeline/prescore.mjs`) estrae
+      zero skill da JD scritte in prosa continua senza elenchi puntati** — osservato dal vivo su
+      una JD reale (Qonto, 7954 caratteri). Comportamento già noto e accettato altrove
+      (`prescore.mjs` tratta zero skill estratte come "passa comunque"), ma vale la pena tenerlo
+      a mente: più JD sono scritte così, meno utile è la classificazione skill-gap che alimenta
+      sia il pre-score sia il guardrail anti-fabbricazione del tailoring.
+- [ ] **`modules/tailor` non ha una vista diff prima/dopo** — il piano stesso chiede di vedere
+      esattamente cosa è cambiato prima di fidarsi di un documento tailorizzato; oggi
+      `TailoredCvModal.tsx` mostra solo il risultato finale.
+- [ ] **Nessun render LaTeX/HTML/PDF del CV tailorizzato, nessuna cover letter** — Fase 6 produce
+      per ora solo il markdown canonico tailorizzato; i renderer CLI esistenti
+      (`generate-latex.mjs`, `build-cv-html.mjs`, `generate-pdf.mjs`, `generate-cover-letter.mjs`)
+      non sono ancora orchestrati dal backend.
 
 ### Rischi/gap noti, a bassa urgenza ma da non dimenticare
 
@@ -116,16 +134,33 @@ sessione insieme al resto.
   frattempo (commit `32b48f7`, `88f4452`) prima dell'inizio di questa sessione — `git status`
   era pulito quando questa sessione è partita. Il lavoro di *questa* sessione (Fase 4 completa,
   rifiniture backend, Fase 5 iniziata) è stato committato e pushato su richiesta esplicita
-  dell'utente a fine sessione — vedi il commit corrispondente per l'elenco file.
-- **Due bug reali trovati e corretti durante questa sessione, entrambi con causa non ovvia:**
-  (1) `TrackerPage.tsx`'s `handleDrop` chiamava `setState` nel corpo della funzione factory
-  invocata durante il render (`onDrop={handleDrop(status)}`), non dentro la closure restituita —
-  loop di re-render infinito ("Too many re-renders"), catturato da un vero test Playwright, non da
-  un lint. (2) il singleton del browser headless condiviso (`lib/headless-browser.mjs`) cachava
-  per sempre il browser risolto senza mai controllare `isConnected()` — sotto pressione di memoria
-  il processo Chromium può morire da solo, e ogni chiamata successiva falliva silenziosamente
-  finché non è stato aggiunto un controllo di salute + rilancio. Entrambi i dettagli completi sono
-  nelle sezioni pertinenti di `swipe-web/README.md` e `server/README.md`.
+  dell'utente a fine sessione — vedi il commit corrispondente per l'elenco file. Il lavoro della
+  continuazione successiva nella stessa giornata (Fase 5 collegata al flusso swipe, Fase 6
+  iniziata) è documentato qui e verrà committato/pushato allo stesso modo a fine sessione.
+- **Due bug reali trovati e corretti durante la prima parte di questa sessione, entrambi con causa
+  non ovvia:** (1) `TrackerPage.tsx`'s `handleDrop` chiamava `setState` nel corpo della funzione
+  factory invocata durante il render (`onDrop={handleDrop(status)}`), non dentro la closure
+  restituita — loop di re-render infinito ("Too many re-renders"), catturato da un vero test
+  Playwright, non da un lint. (2) il singleton del browser headless condiviso
+  (`lib/headless-browser.mjs`) cachava per sempre il browser risolto senza mai controllare
+  `isConnected()` — sotto pressione di memoria il processo Chromium può morire da solo, e ogni
+  chiamata successiva falliva silenziosamente finché non è stato aggiunto un controllo di salute +
+  rilancio. Entrambi i dettagli completi sono nelle sezioni pertinenti di `swipe-web/README.md` e
+  `server/README.md`.
+- **Nota per completezza (non un bug nuovo):** la classificazione captcha invisibile-vs-interattiva
+  di Fase 5 (distinguere `size=invisible`/`.grecaptcha-badge` da una sfida vera) è stata trovata e
+  corretta PRIMA del primo commit di questa sessione (`9bda46b` la contiene già) — non va confusa
+  con i bug della continuazione elencati sotto, con cui è facile sovrapporla essendo nello stesso
+  modulo.
+- **Altri due bug reali trovati e corretti nella continuazione** (dopo il primo commit): (1) un
+  processo server rimasto attivo da prima di questa continuazione ha inizialmente mascherato il
+  test del wiring swipe→apply-analysis (rispondeva su `:3000` col codice vecchio) — promemoria
+  operativo: verificare sempre `ps aux`/`lsof -i :PORT` prima di fidarsi che un riavvio abbia avuto
+  effetto, non solo il log di avvio. (2) `apiFetch` (frontend) impostava sempre
+  `content-type: application/json` anche su un POST senza `body`, e Fastify rifiuta un body vuoto
+  sotto quel content-type — corretto nel wrapper stesso (default a `'{}'`), non solo nel singolo
+  punto di chiamata che l'ha fatto emergere. Dettagli completi nelle sezioni pertinenti di
+  `server/README.md` e `swipe-web/README.md`.
 
 ## 4. Prossimi passi — ordine consigliato
 
@@ -143,13 +178,23 @@ Aggiorna l'ordine "MVP" del documento originale (§4) alla luce di cosa è stato
    invariato, verificato dal vivo), ~~throttling per dominio verso gli ATS~~ (`run-scan.mjs`,
    raggruppamento per provider id, verificato con uno scan reale su 100 aziende), ~~route
    "impostazioni" reattiva~~ (`modules/settings`).
-4. 🟡 **Fase 5 — classificatore auto/assistito/manuale**: backend fatto in questa sessione
-   (`modules/apply-analysis`, euristica per-vendor + ispezione Playwright, verificato su 3 casi
-   reali). **Resta da fare:** wiring nel flusso swipe (`swipe-web/`), rilevamento multi-step,
-   euristica di Livello 1 per provider oltre workday/linkedin, e — cosa più importante —
-   verificare il classificatore su un campione più ampio di provider reali prima di fidarsene
-   in produzione (oggi testato su 3 dei 57 provider disponibili).
-5. **Fase 6 — tailoring documenti** (CV/cover letter LaTeX/HTML, ingestione PDF).
+4. ~~Fase 5 — classificatore auto/assistito/manuale~~ — backend fatto e **ora collegato al
+   flusso swipe** (innesco automatico fire-and-forget + badge nel tracker via LEFT JOIN),
+   verificato dal vivo. **Resta da fare:** rilevamento multi-step, euristica di Livello 1 per
+   provider oltre workday/linkedin, e — cosa più importante — verificare il classificatore su un
+   campione più ampio di provider reali prima di fidarsene in produzione (oggi testato su 3 dei 57
+   provider disponibili).
+5. 🟡 **Fase 6 — tailoring documenti**: CV in markdown fatto in questa continuazione
+   (`modules/tailor`, guardrail anti-fabbricazione automatico, verificato fino al confine
+   Anthropic reale). **Resta da fare, in ordine consigliato:**
+   - Render LaTeX/HTML/PDF del markdown tailorizzato (i renderer CLI esistono già —
+     `generate-latex.mjs`, `build-cv-html.mjs`, `generate-pdf.mjs` — manca solo l'orchestrazione
+     backend + un modo di servire il PDF risultante, dato che `documents.fileUrl` non ha ancora
+     un backend di storage configurato)
+   - Cover letter (`generate-cover-letter.mjs`'s pattern a quattro angle-prompt)
+   - Vista diff prima/dopo nella UI (il piano lo richiede esplicitamente prima di fidarsi di un
+     documento tailorizzato)
+   - Ingestione CV caricato in PDF (percorso (a)/(b) del piano originale §Fase 6.3)
 6. **Fase 7 — one-click apply** (solo con gate umano esplicito, mai automatico — vedi i rischi
    §3 del documento originale: ToS ATS, CAPTCHA, doppia application).
 7. **Fase 9 — hardening/deploy**, incluso **Hosting** (l'unica "decisione rimandata" ancora aperta).

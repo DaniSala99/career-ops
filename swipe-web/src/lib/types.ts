@@ -52,9 +52,23 @@ export interface Application {
   updatedAt: string;
 }
 
+// Mirrors server/src/modules/applications/repo.mjs's applyAnalysisProjection
+// (Fase 5) — the light verdict-only projection, not the full formInventory
+// (that stays behind GET /apply-analysis/:jobId's own detail view). null
+// until a right/up swipe triggers the classifier (server-side, fire-and-forget
+// — see server/README.md's modules/swipes section), and for a moment after
+// that while the Playwright inspection is still running in the background.
+export interface ApplyAnalysisVerdict {
+  mode: 'auto' | 'assisted' | 'manual';
+  atsVendor: string | null;
+  hasCaptcha: boolean;
+  requiresLogin: boolean;
+}
+
 export interface ApplicationEntry {
   application: Application;
   job: Job;
+  applyAnalysis: ApplyAnalysisVerdict | null;
 }
 
 export interface SessionUser {

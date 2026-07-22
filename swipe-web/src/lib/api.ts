@@ -17,8 +17,19 @@ export class ApiError extends Error {
  * message instead of a caller having to check response.ok everywhere.
  */
 export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  // A real bug caught live: a POST with no `body` still carries this
+  // `content-type: application/json` header, and Fastify's JSON body parser
+  // rejects a truly empty body under that content-type with
+  // FST_ERR_CTP_EMPTY_JSON_BODY (confirmed via a direct curl repro triggering
+  // the same 500 the UI's "Analizza" button hit) — every write method here
+  // needs at least `{}`, not just the ones that happen to have real fields.
+  const needsBody = init.body === undefined
+    && init.method !== undefined
+    && ['POST', 'PUT', 'PATCH'].includes(init.method.toUpperCase());
+
   const res = await fetch(`${API_URL}${path}`, {
     ...init,
+    body: needsBody ? '{}' : init.body,
     credentials: 'include',
     headers: {
       'content-type': 'application/json',

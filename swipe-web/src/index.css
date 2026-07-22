@@ -293,9 +293,28 @@ body {
   cursor: grab;
   font-size: 0.85rem;
 }
+.kanban-card-header { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .kanban-card-company { font-size: 0.9rem; }
 .kanban-card-role { color: var(--super); text-decoration: none; }
 .kanban-card-date { color: var(--text-muted); font-size: 0.75rem; }
+.kanban-analyze-btn { font-size: 0.75rem; text-align: left; padding: 0; }
+
+/* ── apply-analysis badge (Fase 5) ──────────────────────────────────── */
+
+.apply-mode-badge {
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 10px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.apply-mode-auto { background: color-mix(in srgb, var(--like) 18%, transparent); color: var(--like); }
+.apply-mode-assisted { background: color-mix(in srgb, #eda100 18%, transparent); color: #b3790a; }
+.apply-mode-manual { background: color-mix(in srgb, var(--nope) 18%, transparent); color: var(--nope); }
+@media (prefers-color-scheme: dark) {
+  .apply-mode-assisted { color: #eda100; }
+}
 .kanban-card-select {
   margin-top: 4px;
   background: var(--card-bg);
@@ -459,3 +478,39 @@ body {
 }
 .tag button { background: none; border: none; color: var(--nope); cursor: pointer; padding: 0; font-size: 0.85rem; }
 .saved-note { color: var(--like); font-size: 0.8rem; }
+
+/* ── page-level modal (Fase 6 tailored CV viewer) ───────────────────── */
+
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: rgba(0, 0, 0, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+.modal-panel {
+  background: var(--card-bg);
+  border-radius: 12px;
+  width: min(640px, 100%);
+  max-height: 85vh;
+  display: flex;
+  flex-direction: column;
+}
+.modal-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border);
+}
+.modal-body {
+  padding: 16px 18px;
+  overflow-y: auto;
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+.modal-body :first-child { margin-top: 0; }
+.tailor-error { color: var(--nope); font-size: 0.75rem; }

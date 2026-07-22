@@ -61,10 +61,23 @@ made (D1-D5+).
    headless-browser singleton (`lib/headless-browser.mjs`) that didn't detect a dead browser
    process and needed an `isConnected()` health check. Not yet done in Fase 5: wiring the
    classifier into the swipe flow, multi-step-form detection, and broader provider coverage (only
-   3 of 57 providers tested against real pages so far). See `ROADMAP-APP-V2.md` for the
-   consolidated, up-to-date state/decisions/open-doubts audit and the reordered next-steps plan —
-   check it (and both READMEs) fresh each session rather than trusting this note, since those are
-   the one place this can't silently drift.
+   3 of 57 providers tested against real pages so far). **A same-day continuation** (after that
+   work was committed/pushed) then wired Fase 5 into the swipe flow — a right/up swipe now
+   triggers the classifier automatically (fire-and-forget, `modules/apply-analysis/trigger.mjs`),
+   and `GET /applications` exposes the verdict via a LEFT JOIN so `swipe-web/`'s Tracker shows a
+   🟢/🟡/🔴 badge with no extra round-trip — and started Fase 6 (document tailoring): `modules/tailor`
+   produces a tailored CV in markdown per application, reusing `getCanonicalCv` (`modules/evaluate`)
+   and `jd-skill-gap.mjs` unchanged, with an automated post-generation guardrail enforcing AGENTS.md's
+   "never fabricate" rule in code (not just a prompt instruction) — verified to the same real
+   Anthropic API boundary `modules/evaluate` already reaches. This continuation caught 2 more real
+   bugs: a stale server process from before the continuation briefly masked the swipe-trigger test
+   (a reminder to check `ps`/`lsof`, not just a restart log, before trusting a fix is live), and the
+   frontend's `apiFetch` wrapper always set `content-type: application/json` even on a bodyless POST,
+   which Fastify rejects — fixed in the wrapper itself. Not yet done in Fase 6: LaTeX/HTML/PDF
+   rendering of the tailored markdown, cover letters, or a diff-against-canonical view. See
+   `ROADMAP-APP-V2.md` for the consolidated, up-to-date state/decisions/open-doubts audit and the
+   reordered next-steps plan — check it (and both READMEs) fresh each session rather than trusting
+   this note, since those are the one place this can't silently drift.
 
 Note: this section lives in `CLAUDE.md` (not `modes/_custom.md`) specifically so it travels with
 `git clone`/Codespaces — `modes/_custom.md` is gitignored (local-machine-only by design, see its

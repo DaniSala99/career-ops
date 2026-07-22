@@ -91,6 +91,36 @@ error, check the terminal for the real port and update `AUTH_TRUSTED_ORIGINS` to
   response to, calling the same factory again, looping forever ("Too many
   re-renders", caught by a real Playwright run, not a lint pass). Fixed by moving
   the `setState` inside the returned event handler.
+- **Apply-mode badge** (Fase 5, same `TrackerPage.tsx`) — each card shows a 🟢/🟡/🔴
+  badge from `applyAnalysis.mode`, joined into `GET /applications` server-side
+  (see `server/README.md`'s `modules/applications` section) rather than a
+  second per-card fetch. `null` (no analysis yet) shows an "Analizza
+  candidatura" link instead, which `POST`s `/apply-analysis/:jobId` on demand
+  and re-fetches the list ~5s later (the real Playwright inspection took 3-7s
+  while building it — see `server/README.md`'s `modules/apply-analysis`).
+  Normally this never needs to be clicked: a right/up swipe already triggers
+  the same analysis server-side, fire-and-forget — the manual button exists
+  for applications tracked before that wiring existed, or a re-run after an
+  ATS changes its form.
+- **"Genera CV su misura"** (Fase 6, same `TrackerPage.tsx` + `TailoredCvModal.tsx`)
+  — `POST`s `/tailor/:applicationId` and, on success, opens a page-level
+  modal (`.modal-overlay`, a fixed-position sibling to the swipe deck's own
+  `.reason-picker-overlay` pattern, but not scoped to `.card-stack` since the
+  Tracker has no equivalent bounded container) rendering the tailored CV as
+  markdown. Unlike apply-analysis, this is never triggered automatically —
+  it calls a premium-tier LLM every time, a real cost the user opts into per
+  application, not something that should happen silently on every like.
+  Errors (a JD too short, the guardrail rejecting fabricated content, or —
+  in this build environment — no real `ANTHROPIC_API_KEY`) show inline under
+  the button rather than failing silently.
+  **A real bug caught live, not a hypothetical:** the very first click
+  produced a 500 with no useful message. The cause: `apiFetch`'s POST always
+  sets `content-type: application/json`, but this call has no request body
+  at all — Fastify's JSON body parser rejects a truly empty body under that
+  content-type (`FST_ERR_CTP_EMPTY_JSON_BODY`), confirmed with a direct curl
+  repro before touching any code. Fixed in `lib/api.ts` itself (not just this
+  call site): any POST/PUT/PATCH with no explicit `body` now defaults to
+  `'{}'`, so the same bug can't resurface at some other future no-body call.
 - **Score detail (tap-to-flip)** (`SwipeCard.tsx`) — tapping the card (framer-motion's
   own `onTap` gesture, not `onClick` — it coexists with `drag` on the same element
   instead of firing on every drag release) flips it to show the full evaluation
@@ -235,6 +265,28 @@ applications at several statuses) rather than placeholders:
   1, the nav wraps to line 2 instead of shrinking the title) — a real screenshot
   confirmed the fix, not just the CSS reasoning.
 
+## Verified (apply-analysis badge + tailoring — later same-day continuation)
+
+- **Apply-mode badge** — a real right-swipe on a fresh job triggered the
+  server-side analysis (fire-and-forget, confirmed by the swipe itself
+  responding in 34ms) and the 🟡 "Assistita" badge appeared on the Tracker
+  card ~5s later after the component's own scheduled refetch, without a page
+  reload. Also verified the manual "Analizza candidatura" path end-to-end:
+  clicking it showed "Analisi in corso…", and after the fix to the
+  `apiFetch` empty-body bug (see above), the badge count went from 2 to 3
+  after the wait — confirmed via `$$eval` counting `.apply-mode-badge`
+  elements before and after, not just visually.
+- **Tailored CV generation** — clicking "Genera CV su misura" against a real
+  application (job description real, 7954 chars, from the actual scan data)
+  correctly surfaced an inline error after reaching the same Anthropic API
+  boundary `modules/evaluate` already reaches (`401 invalid x-api-key`, no
+  real key in this build environment) — the UI showed "tailoring failed"
+  under the right card, other cards unaffected, confirmed via screenshot.
+  Full successful-generation content was not observable here for the same
+  reason evaluate's real report content never has been (no real API key),
+  but the request/response wiring, error-state rendering, and the
+  `TailoredCvModal` component itself were all exercised.
+
 ## What's not here yet (honest gaps, not silent ones)
 
 - **"Save for later" doesn't resurface** — the roadmap describes a "riproposta dopo N
@@ -255,3 +307,11 @@ applications at several statuses) rather than placeholders:
   version from the roadmap's own example ("hai scartato 5 offerte on-site: escludo
   on-site?") — a reason→field suggestion the user applies explicitly, not an
   automatic weight adjustment.
+- **`TailoredCvModal` has no diff-against-canonical view** — the roadmap calls for
+  seeing exactly what changed before trusting a tailored document; today it's just
+  the final markdown, read-only.
+- **No LaTeX/HTML/PDF render of a tailored CV, no cover letter generation** — Fase
+  6 so far produces only the tailored canonical markdown (see server/README.md's
+  `modules/tailor`); the existing CLI renderers (`generate-latex.mjs`,
+  `build-cv-html.mjs`, `generate-pdf.mjs`, `generate-cover-letter.mjs`) aren't
+  orchestrated from the backend yet.

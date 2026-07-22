@@ -20,6 +20,19 @@ server sotto (`modules/settings`, `modules/analytics`, `modules/swipes/insights.
 aperti solo il touch reale su device fisico e il "save for later" che risorge — entrambi honest
 gaps, non silenziosi (vedi `swipe-web/README.md`).
 
+**Fase 5** (il classificatore auto/assistito/manuale, `modules/apply-analysis`) è ora **collegata
+al flusso swipe**: un swipe destra/su attiva l'analisi in background (fire-and-forget,
+`modules/apply-analysis/trigger.mjs`), e `GET /applications` la espone via LEFT JOIN così il
+tracker la mostra senza round-trip aggiuntivi — vedi le sezioni sotto per il dettaglio e i due bug
+reali corretti in questa sessione (un JOIN "tutto null" da collassare a `null`, e un vecchio
+processo server rimasto attivo da una sessione precedente che ha mascherato il primo giro di test).
+**Fase 6** (tailoring documenti) è **iniziata**: `modules/tailor` produce un CV in markdown
+tailorizzato per una singola application, riusando `jd-skill-gap.mjs` per classificare gli skill
+gap ed **enforcing automaticamente** la regola "mai fabbricare" di AGENTS.md con un controllo
+post-generazione (mai solo una richiesta nel prompt) — vedi sotto per il dettaglio, i limiti onesti
+(solo markdown, nessun render LaTeX/HTML/PDF ancora, nessuna cover letter) e un bug reale trovato
+e corretto lato frontend (`apiFetch`, POST senza body con content-type JSON → 500 lato Fastify).
+
 **Testato end-to-end su infrastruttura Docker reale** (Postgres 17 + Redis 7, non mock): `/health`
 verde, migration applicate, uno scan reale su 100 aziende ha scritto **5282 offerte** in Postgres,
 una liveness check reale ha aggiornato correttamente `is_live`, la pipeline giornaliera (scheduler
@@ -115,7 +128,8 @@ server/
         ├── applications/ il tracker (Fase 8) — vedi sotto
         ├── settings/     preferenze utente (Fase 4 Settings) + scheduler reattivo — vedi sotto
         ├── analytics/    rollup funnel/spesa per l'utente (Fase 4 Analytics) — vedi sotto
-        └── apply-analysis/  classificatore auto/assistito/manuale (Fase 5) — vedi sotto
+        ├── apply-analysis/  classificatore auto/assistito/manuale (Fase 5) — vedi sotto
+        └── tailor/       tailoring CV in markdown (Fase 6, iniziata) — vedi sotto
 ```
 
 ## Moduli collegati
@@ -543,6 +557,15 @@ identico a un id inesistente.
   `listApplicationsWithJobs` in `modules/gmail`. `POST`/`PATCH`/`DELETE` restano sulla riga piatta
   (agiscono sull'application stessa, non su una vista di lettura) — un command result e un read
   model non devono avere per forza la stessa forma.
+- **Ora includono anche `applyAnalysis`** (Fase 5, `modules/apply-analysis`): un LEFT JOIN
+  leggero (solo `mode`/`atsVendor`/`hasCaptcha`/`requiresLogin`, non l'intero `formInventory` —
+  quello resta dietro `GET /apply-analysis/:jobId`'s dettaglio on-demand), `null` quando nessuna
+  analisi esiste ancora per quel job. **Un dettaglio di implementazione non ovvio:** un LEFT JOIN
+  senza corrispondenza torna comunque una riga con ogni campo della proiezione a `null`, non
+  l'assenza della chiave — `getApplicationWithJob`/`listApplicationsWithJobs` collassano
+  esplicitamente quel caso a un vero `applyAnalysis: null` (controllando `mode === null`), così il
+  client fa un controllo verità semplice invece di dover sapere che "tutti i campi null" significa
+  "nessuna riga".
 
 ```bash
 curl -b session.txt -X POST http://localhost:3000/applications \
@@ -736,6 +759,26 @@ interattivo reale, confermato); Workday (euristica pura, nessun browser coinvolt
 istantaneo; un URL `linkedin.com` fittizio → `manual` istantaneo. Righe scritte in `apply_analyses`
 confermate con una query diretta su Postgres (2 righe, non solo tramite la risposta dell'API).
 
+### `modules/apply-analysis/trigger.mjs` — collegamento al flusso swipe
+
+`triggerApplyAnalysis(jobId)`, chiamato da `swipes/repo.mjs`'s `createSwipe` su ogni swipe
+destra/su (stesso punto in cui viene già creata l'application) — **fire-and-forget, mai atteso**:
+un'ispezione Playwright reale ha impiegato 3-7s in questa sessione, troppo lento per bloccare la
+risposta di uno swipe. Salta il lavoro se un'analisi esiste già per quel job (`apply_analyses` è
+per-JOB — se un utente l'ha già innescata, un secondo utente che fa like sullo stesso job non deve
+ripetere il passaggio Playwright).
+
+**Verificato end-to-end dal vivo, incluso un bug reale trovato mentre lo si verificava:** un primo
+giro di test ha mostrato `apply_analyses` invariato dopo uno swipe destra reale — investigando, un
+**processo server rimasto attivo da una sessione precedente** (avviato prima di questo wiring)
+stava ancora rispondendo su `:3000`, mascherando il nuovo codice. Dopo aver terminato tutti i
+processi stray e riavviato pulito: uno swipe destra reale su un job mai analizzato ha risposto in
+34ms (fire-and-forget confermato, non bloccante) e **l'analisi è comparsa in `apply_analyses` circa
+5s dopo**, verificata con `GET /apply-analysis/:jobId` — corretta (`assisted`, coerente col Livello
+2 su quello stesso job Greenhouse). Promemoria operativo per sessioni future: un `node --watch`
+lasciato attivo da prima non garantisce di essere il processo che risponde su una porta — verificare
+sempre `ps aux`/`lsof -i :PORT` prima di fidarsi che un riavvio abbia avuto effetto.
+
 **Limiti onesti, non silenziosi:**
 - **Rilevamento multi-step non implementato.** Distinguere un form a step singolo da uno
   multi-pagina richiederebbe interazione reale (cliccare "Next" e osservare cosa succede), fuori
@@ -747,14 +790,74 @@ confermate con una query diretta su Postgres (2 righe, non solo tramite la rispo
 - **Mappatura campo→profilo non costruita.** Questo modulo produce un inventario (conteggi per
   tipo, presenza di domande aperte, login wall, captcha), non un vero autofill — quello resta Fase
   6/7, e il piano stesso avverte che è "il cuore di prodotti interi... non sottovalutarla."
-- **Non ancora collegato al flusso swipe.** Oggi `POST /apply-analysis/:jobId` è una route a sé,
-  da chiamare esplicitamente — non parte automaticamente quando un utente fa swipe destra/su (a
-  differenza di `createSwipe` che crea già un'application). Wiring lato `swipe-web/` non fatto in
-  questa sessione — vedi "prossimi passi" in `ROADMAP-APP-V2.md`.
 - **Copertura provider limitata.** Solo `workday`/`linkedin` hanno un'euristica di Livello 1
   esplicita; gli altri 55 provider di `providers/` passano tutti al Livello 2 (corretto per
   sicurezza, ma significa un'ispezione Playwright anche per provider che potrebbero avere
   un'euristica altrettanto affidabile — non ancora scoperta/documentata).
+
+### `modules/tailor` — Fase 6 (tailoring documenti, iniziata)
+
+Per ogni application tracciata, produce un **CV canonico tailorizzato in markdown** (roadmap Fase
+6: "un canonico, tre render" — questo modulo produce solo il canonico tailorizzato; i render
+LaTeX/HTML/PDF restano un passo separato, non ancora costruito, vedi limiti sotto).
+
+**Pipeline** (`run-tailor.mjs`): `getApplication` (scoping `(id, userId)`, invariato) →
+`getJobById` per la JD → `getCanonicalCv` (**riusato da `modules/evaluate` senza duplicarlo** —
+stesso documento canonico, stesso guard "nessun CV → 404") → **stesso guard "JD troppo corta (< 200
+caratteri) → 422"** di `modules/evaluate` (stesso `MIN_JD_LENGTH`, stessa motivazione: molti
+provider di scan restituiscono solo metadata) → `extractJdSkills`/`classifySkillGaps`
+(`jd-skill-gap.mjs`, riusate invariate, stesso pattern già in `modules/pipeline/prescore.mjs`) →
+prompt (`prompt.mjs`) → **sempre modello premium** (`callModel`, riusato da `modules/evaluate` —
+mai l'imbuto economy→premium della valutazione bulk, perché questo gira una volta per application
+che l'utente ha già scelto di seguire, non su ogni offerta scansionata: un profilo di costo
+fondamentalmente diverso) → **guardrail anti-fabbricazione** (vedi sotto) → salvataggio in
+`documents` (kind='cv', format='markdown', `applicationId` non nullo).
+
+**Il guardrail anti-fabbricazione (`guardrail.mjs`) è l'implementazione letterale della regola non
+negoziabile di AGENTS.md** ("Keywords get reformulated, never fabricated") e del test esplicito
+richiesto dal piano originale (Fase 6.4: *"un test automatico sul diff: nessuna skill nel CV
+tailorizzato che non sia nel canonico"*). Non si fida della sola istruzione nel prompt (una
+richiesta, non una garanzia): dopo la generazione, controlla — riusando `skillMentionedInText` di
+`jd-skill-gap.mjs`, invariata — se una qualsiasi skill classificata come `gap` (richiesta dalla JD,
+assente dal CV canonico) compare comunque nel testo generato dal modello. Se sì, il documento **non
+viene mai salvato**: l'endpoint torna `422` con l'elenco preciso delle skill in violazione
+(`FabricationGuardrailError`), mai un fallback silenzioso.
+
+```bash
+curl -b session.txt http://localhost:3000/tailor/<application-uuid>              # documenti già generati
+curl -b session.txt -X POST http://localhost:3000/tailor/<application-uuid>      # genera (o rigenera)
+```
+
+**Verificato end-to-end in questo ambiente:** il guardrail stesso è una funzione pura, testata
+direttamente senza bisogno di rete — un CV pulito passa (`ok: true`), un CV con una skill `gap`
+iniettata viene correttamente rifiutato (`ok: false, violations: ["Kubernetes"]`). La pipeline
+completa è verificata fino allo stesso confine Anthropic reale di `modules/evaluate`
+(`401 invalid x-api-key`, nessuna chiave reale in questo ambiente) usando una JD reale da 7954
+caratteri (Qonto, dalla scan reale): `getApplication` → `getJobById` → `getCanonicalCv` →
+skill-gap → prompt → chiamata Anthropic reale → `401`. Verificati anche tutti i percorsi di errore
+con i codici HTTP attesi: `422` su JD troppo corta, `404` su application inventata, `400` su un
+UUID malformato, `401` senza sessione.
+
+**Un'osservazione reale, non un difetto introdotto qui:** `extractJdSkills` (zero-LLM, per design
+conservativo — vedi il commento di `jd-skill-gap.mjs`) ha estratto **zero skill** dalla JD reale di
+Qonto usata per il test, perché quella JD è scritta in prosa continua senza elenchi puntati — lo
+stesso comportamento già accettato altrove in questo progetto (`modules/pipeline/prescore.mjs`
+tratta zero skill estratte come "passa comunque", non come un fallimento). Il prompt/guardrail
+gestiscono correttamente il caso degenere (nessuna skill → nessuna violazione possibile), ma è un
+limite reale dell'estrattore riusato, non specifico di questo modulo.
+
+**Limiti onesti, non silenziosi:**
+- **Solo CV, solo markdown.** Nessun render LaTeX/HTML/PDF (i renderer CLI esistono già —
+  `generate-latex.mjs`, `build-cv-html.mjs`, `generate-pdf.mjs` — ma l'orchestrazione backend non è
+  stata costruita in questa sessione), nessuna cover letter (`generate-cover-letter.mjs`'s pattern
+  a quattro angle-prompt non ancora portato).
+- **Nessuna vista diff prima/dopo.** Il piano stesso chiede una revisione visiva di cosa è stato
+  cambiato prima di fidarsi di un documento tailorizzato — `swipe-web/`'s `TailoredCvModal.tsx`
+  mostra solo il risultato finale, non un confronto col canonico.
+- **Non innescato automaticamente come `apply-analysis`.** A differenza del classificatore Fase 5,
+  tailorizzare un CV chiama sempre il modello premium — un costo reale che l'utente deve scegliere
+  esplicitamente per application dal Tracker, non qualcosa che deve succedere silenziosamente ad
+  ogni like.
 
 ## Schema del database
 
@@ -838,17 +941,27 @@ route reale sopra queste tabelle.
       reali trovati e corretti durante la verifica (vedi `swipe-web/README.md`'s changelog e la
       sezione `modules/swipes/insights.mjs` sopra). Restano aperti: touch reale su device fisico,
       "save for later" che risorge dopo N giorni.
-- [x] Fase 5 iniziata (backend): classificatore auto/assistito/manuale (`modules/apply-analysis`
-      + `lib/headless-browser.mjs`) — euristica per-vendor + ispezione Playwright del form reale,
-      verificato dal vivo su 3 casi reali distinti (Greenhouse → `assisted`, Lever → `manual` con
-      hCaptcha reale, Workday → `manual` istantaneo via euristica), 2 bug reali trovati e corretti
-      nel farlo (vedi sezioni `lib/headless-browser.mjs` e `modules/apply-analysis` sopra). **Non
-      ancora fatto:** wiring nel flusso swipe di `swipe-web/`, rilevamento multi-step, mappatura
-      campo→profilo (quella resta Fase 6/7), euristica di Livello 1 per provider oltre
-      workday/linkedin.
-- [ ] Tutto il resto oltre la Fase 5: Fase 6
-      (tailoring documenti), Fase 7 (one-click apply), Fase 9 (hardening/deploy) — vedi
-      [ROADMAP-APP.md](../ROADMAP-APP.md)
+- [x] Fase 5 completa lato backend + collegata al flusso swipe: classificatore auto/assistito/
+      manuale (`modules/apply-analysis` + `lib/headless-browser.mjs`) — euristica per-vendor +
+      ispezione Playwright del form reale, verificato dal vivo su 3 casi reali distinti
+      (Greenhouse → `assisted`, Lever → `manual` con hCaptcha reale, Workday → `manual` istantaneo
+      via euristica). Ora innescato automaticamente da uno swipe destra/su
+      (`modules/apply-analysis/trigger.mjs`, fire-and-forget) ed esposto nel tracker via LEFT JOIN
+      (`modules/applications`). 3 bug reali trovati e corretti in totale (vedi sezioni
+      `lib/headless-browser.mjs`, `modules/apply-analysis`, `modules/apply-analysis/trigger.mjs`
+      sopra — incluso un processo server stantio che ha inizialmente mascherato il primo test del
+      wiring). **Non ancora fatto:** rilevamento multi-step, mappatura campo→profilo (Fase 6/7),
+      euristica di Livello 1 per provider oltre workday/linkedin.
+- [x] Fase 6 iniziata: tailoring CV in markdown (`modules/tailor`) — riusa `getCanonicalCv`
+      (`modules/evaluate`) e `extractJdSkills`/`classifySkillGaps` (`jd-skill-gap.mjs`) invariati,
+      applica un guardrail automatico anti-fabbricazione (la regola non negoziabile di AGENTS.md,
+      enforced col codice non solo richiesta nel prompt), verificato fino allo stesso confine
+      Anthropic reale di `modules/evaluate` (`401 invalid x-api-key`) con una JD reale da 7954
+      caratteri. Un bug reale trovato e corretto lato frontend (`apiFetch`: un POST senza body con
+      `content-type: application/json` veniva rifiutato da Fastify). **Non ancora fatto:** render
+      LaTeX/HTML/PDF del markdown tailorizzato, cover letter, vista diff prima/dopo.
+- [ ] Tutto il resto oltre la Fase 6: render documenti (LaTeX/HTML/PDF), cover letter, Fase 7
+      (one-click apply), Fase 9 (hardening/deploy) — vedi [ROADMAP-APP.md](../ROADMAP-APP.md)
 
 ## Vulnerabilità note (npm audit)
 
