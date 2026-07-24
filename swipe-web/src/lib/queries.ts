@@ -107,6 +107,8 @@ export interface CvTailorResult {
   patchedSlotCount: number;
   model?: string;
   costUsd?: number | null;
+  budgetRetries?: number;
+  droppedSlots?: { id: string; reason: string }[];
   compile: CompileResult;
 }
 

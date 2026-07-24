@@ -32,3 +32,40 @@ Propose the slot patches now.`;
 
   return { systemPrompt, userMessage };
 }
+
+/**
+ * Follow-up prompt for slots whose first-pass patch broke the ±5-character
+ * graphics-safety budget (run-cv-tailor.mjs's retry loop). Scoped to only the
+ * violating slots — the model doesn't need to re-see or re-decide slots it
+ * already got right, and re-sending the full slot list would let it silently
+ * revise an already-accepted patch outside the budget check.
+ */
+export function buildCvPatchRetryPrompt({ slots, jdText, company, role, violations }) {
+  const violationById = new Map(violations.map((v) => [v.id, v]));
+  const slotList = slots
+    .map((s) => {
+      const v = violationById.get(s.id);
+      return `- id="${s.id}" kind=${s.kind} original_length=${s.text.length} chars\n  original text: ${s.text}\n  your previous attempt was ${v.newLength} chars (${v.delta > 0 ? '+' : ''}${v.delta} vs. original, outside the ±5 tolerance)`;
+    })
+    .join('\n');
+
+  const systemPrompt = `Your previous patch for the CV slot(s) below exceeded the ±5-character graphics-safety budget and was rejected. Try again, staying strictly within ±5 characters of each slot's original_length shown below — count characters carefully before answering.
+
+If you cannot find a wording that both improves the match AND fits the budget, return the ORIGINAL text UNCHANGED for that slot — an unchanged slot is a valid, accepted response; an over-budget one is not.
+
+NON-NEGOTIABLE RULE (unchanged): "Keywords get reformulated, never fabricated." Never invent a skill, tool, metric, or achievement not already present in the candidate's slots.
+
+Output ONLY a JSON array, no markdown code fence, no commentary, exactly one entry per slot listed below:
+[{ "id": "<slot id>", "text": "<new plain-text content, within ±5 chars of original_length>" }, ...]
+
+Slots to retry:
+${slotList}`;
+
+  const userMessage = `## Job description — ${role} at ${company}
+
+${jdText}
+
+Retry the slot patch(es) now, respecting the character budget this time.`;
+
+  return { systemPrompt, userMessage };
+}

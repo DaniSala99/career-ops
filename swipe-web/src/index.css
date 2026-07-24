@@ -551,6 +551,7 @@ body {
 }
 .modal-body :first-child { margin-top: 0; }
 .tailor-error { color: var(--nope); font-size: 0.75rem; }
+.tailor-warning { color: var(--save); font-size: 0.75rem; cursor: help; }
 .modal-render-actions {
   display: flex;
   gap: 12px;

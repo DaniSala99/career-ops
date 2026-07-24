@@ -33,6 +33,14 @@
 > rischio diversa da tutto il resto. Verificato dal vivo contro una vera offerta Anthropic su
 > Greenhouse — vedi §1/§3/§4 sotto.
 >
+> **Aggiornato in una sessione successiva:** chiuso uno dei gap espliciti lasciati aperti da Fase 6
+> (D8) — `tailorCvForApplication` non fallisce più con `422` alla prima patch CV fuori dal budget
+> di ±5 caratteri; riprova solo gli slot in violazione (fino a due volte) e, se ancora fuori budget
+> dopo i retry, scarta solo quello slot invece di bloccare l'intera tailoring (`droppedSlots` nella
+> risposta, mai un fallimento silenzioso). Verificato end-to-end contro Postgres reale con l'SDK
+> Anthropic monkey-patchato per controllare il contenuto delle risposte del modello (tre scenari,
+> tutti passati) — vedi `server/README.md`'s `modules/tailor` per il dettaglio completo.
+>
 > **Aggiornalo, non duplicarlo:** i dettagli di verifica end-to-end vivono nei rispettivi
 > `server/README.md` / `swipe-web/README.md` / `server/DECISIONS.md` — qui c'è solo la sintesi
 > con i pointer. Se scopri un dettaglio nuovo, aggiorna il README del modulo e poi rifletti qui
@@ -48,7 +56,7 @@
 | **Fase 8** — tracker (`applications`) | ✅ completa, anticipata rispetto al piano originale | CRUD completo verificato end-to-end; entrambi i consumer (digest, Gmail matching) collegati e verificati | Nessuno storico follow-up (`followup-cadence.mjs` non portato); nessun vero feed "variazioni di stato" |
 | **Fase 4** — swipe UI (`swipe-web/`) | ✅ completa lato applicativo | Auth, swipe deck (drag reale via mouse verificato), tap-to-flip, **kanban tracker (drag-and-drop reale verificato)**, **feedback loop (4.3)**, **Analytics**, **Settings** — tutto verificato con Playwright reale contro Postgres reale, inclusi 3 bug reali trovati e corretti nel farlo (vedi `swipe-web/README.md`) | PWA reale, **touch reale su device mai testato**, "save for later" non risorge ancora |
 | **Fase 5** — classificatore auto/assistito/manuale | ✅ backend completo, collegato al flusso swipe | Euristica per-vendor (Livello 1) + ispezione Playwright del form reale (Livello 2), verificato dal vivo su 3 casi reali distinti (Greenhouse → `assisted`, Lever → `manual` con hCaptcha reale confermato, Workday → `manual` via euristica). **Ora innescato automaticamente da uno swipe destra/su** (fire-and-forget, `modules/apply-analysis/trigger.mjs`) ed esposto nel tracker via LEFT JOIN, verificato dal vivo (swipe → 34ms di risposta → analisi comparsa ~5s dopo). 3 bug reali trovati e corretti in totale | Rilevamento multi-step, mappatura campo→profilo (Fase 6/7), euristica di Livello 1 per provider oltre workday/linkedin (3 di 57 testati dal vivo) |
-| **Fase 6** — tailoring documenti | 🟢 rifatta e completa nella nuova forma (D8) | **Pivot importante nella stessa giornata:** la versione precedente di questa riga (generazione da zero via LLM, D6) è stata rimossa su richiesta esplicita e non negoziabile dell'utente — il sistema non deve mai generare un CV/cover letter da zero. Ricostruita da capo come "upload + tailoring in place" (D8 in `DECISIONS.md`): l'utente carica il proprio `.tex` (CV singolo file, cover letter bundle a 3 file `main.tex`+`info.tex`+`body.tex`), il sistema patcha solo la prosa estratta per ogni application, riusando **esattamente** la meccanica già validata dalla CLI (`modes/latex-tex.md`/`modes/cover-letter-tex.md`, `lib/latex-content.mjs`/`lib/letter-content.mjs`, invariati). Verificato in due metà: upload multipart reale + estrazione slot/manifest + budget di ±5 caratteri + guardrail anti-fabbricazione + `applyPatches`/`applyLetterPatches` tutti verificati con dati reali/sintetici (incluso il guardrail che cattura una fabbricazione iniettata di proposito), fallimento onesto della compilazione (nessun motore LaTeX in questo ambiente); HTTP reale fino allo stesso confine Anthropic (`401`) per entrambi i percorsi; UI (upload in Settings, due pulsanti indipendenti nel Tracker) verificata con Playwright reale, tranne l'interazione di selezione file (limite dello strumento di automazione browser, non del codice). **Vista diff prima/dopo aggiunta nella stessa continuazione:** `GET /cv/canonical`/`GET /cover-letter/canonical` + `DiffModal.tsx` (libreria `diff`/jsdiff, `diffLines`) confrontano canonico vs tailorizzato, verificato con un browser reale (canonico vero via GET, conteggio DOM degli elementi added/removed/unchanged corrispondente esattamente alle differenze reali). | Solo LaTeX (nessun HTML, scelta esplicita), nessun retry automatico sul budget CV, verifica con un motore LaTeX reale o `ANTHROPIC_API_KEY` reale |
+| **Fase 6** — tailoring documenti | 🟢 rifatta e completa nella nuova forma (D8) | **Pivot importante nella stessa giornata:** la versione precedente di questa riga (generazione da zero via LLM, D6) è stata rimossa su richiesta esplicita e non negoziabile dell'utente — il sistema non deve mai generare un CV/cover letter da zero. Ricostruita da capo come "upload + tailoring in place" (D8 in `DECISIONS.md`): l'utente carica il proprio `.tex` (CV singolo file, cover letter bundle a 3 file `main.tex`+`info.tex`+`body.tex`), il sistema patcha solo la prosa estratta per ogni application, riusando **esattamente** la meccanica già validata dalla CLI (`modes/latex-tex.md`/`modes/cover-letter-tex.md`, `lib/latex-content.mjs`/`lib/letter-content.mjs`, invariati). Verificato in due metà: upload multipart reale + estrazione slot/manifest + budget di ±5 caratteri + guardrail anti-fabbricazione + `applyPatches`/`applyLetterPatches` tutti verificati con dati reali/sintetici (incluso il guardrail che cattura una fabbricazione iniettata di proposito), fallimento onesto della compilazione (nessun motore LaTeX in questo ambiente); HTTP reale fino allo stesso confine Anthropic (`401`) per entrambi i percorsi; UI (upload in Settings, due pulsanti indipendenti nel Tracker) verificata con Playwright reale, tranne l'interazione di selezione file (limite dello strumento di automazione browser, non del codice). **Vista diff prima/dopo aggiunta nella stessa continuazione:** `GET /cv/canonical`/`GET /cover-letter/canonical` + `DiffModal.tsx` (libreria `diff`/jsdiff, `diffLines`) confrontano canonico vs tailorizzato, verificato con un browser reale (canonico vero via GET, conteggio DOM degli elementi added/removed/unchanged corrispondente esattamente alle differenze reali). | Solo LaTeX (nessun HTML, scelta esplicita), verifica con un motore LaTeX reale o `ANTHROPIC_API_KEY` reale |
 | **Fase 7** — one-click apply | 🟡 iniziata, scope ridotto (D9) | Deciso esplicitamente con l'utente: solo compilazione + anteprima del modulo reale, **mai invio automatico** — la superficie di rischio (siti di terze parti reali) è qualitativamente diversa da tutto il resto costruito finora. Nuovo `modules/applicant-profile` (dati form-filling mai scritti da un LLM) + `modules/apply` (`field-inspector.mjs` per-campo, `field-mapper.mjs` puro zero-LLM — mai un valore indovinato per select/radio/checkbox, `run-prepare.mjs`). Gate rigido su `apply_analyses.mode === 'auto'`. Verificato dal vivo contro una vera offerta Anthropic su Greenhouse (classificazione forzata ad `auto` per il test): 28 campi reali, 6 compilati correttamente (incl. una risposta standard abbinata a una vera domanda aperta), 22 lasciati vuoti con ragione specifica (mai un menu a tendina toccato, mai il token reCAPTCHA avvicinato), screenshot reale (1280×5449px). UI (Impostazioni + Tracker) verificata con browser reale. | Invio (per scelta esplicita, non ancora costruito), testato solo su Greenhouse, nessun retry/correzione assistita per un campo saltato |
 | **Fase 9** — hardening/deploy | ⬜ non iniziata | — | Tutto |
 
@@ -133,17 +141,18 @@ sessione insieme al resto.
       (`prescore.mjs` tratta zero skill estratte come "passa comunque"), ma vale la pena tenerlo
       a mente: più JD sono scritte così, meno utile è la classificazione skill-gap che alimenta
       sia il pre-score sia il guardrail anti-fabbricazione del tailoring.
-- [ ] **`modules/tailor` non ha una vista diff prima/dopo** — il piano stesso chiede di vedere
-      esattamente cosa è cambiato prima di fidarsi di un documento tailorizzato; oggi il Tracker
-      mostra solo l'esito della compilazione (compilato/no + link download), nessun confronto
-      testuale col canonico caricato.
+- [x] ~~`modules/tailor` non ha una vista diff prima/dopo~~ — aggiunta nella stessa continuazione
+      che ha rifatto Fase 6 (`GET /cv/canonical`/`GET /cover-letter/canonical` + `DiffModal.tsx`,
+      stale in questo elenco da allora — vedi la riga Fase 6 in §1 e `server/README.md`'s
+      `modules/tailor`, sezione "Vista diff prima/dopo").
 - [x] ~~Fase 6 genera CV/cover letter da zero via LLM~~ — **capovolto esplicitamente
       dall'utente**, non solo completato diversamente: il sistema ora non genera mai nulla da
       zero. Rifatto come upload + tailoring in place (D8 in `DECISIONS.md`) riusando
       `lib/latex-content.mjs`/`lib/letter-content.mjs` (la stessa meccanica di
       `modes/latex-tex.md`/`modes/cover-letter-tex.md`), non più `build-cv-html.mjs`/
       `build-cv-latex.mjs`/`generate-cover-letter.mjs`. **Resta aperto:** supporto HTML (solo
-      LaTeX per scelta esplicita), retry automatico sul budget di ±5 caratteri.
+      LaTeX per scelta esplicita). ~~Retry automatico sul budget di ±5 caratteri~~ — fatto in una
+      sessione successiva (vedi il blockquote in cima a questo documento).
 
 ### Rischi/gap noti, a bassa urgenza ma da non dimenticare
 
@@ -223,8 +232,11 @@ Aggiorna l'ordine "MVP" del documento originale (§4) alla luce di cosa è stato
    - ~~Vista diff prima/dopo nella UI~~ — fatto nella stessa continuazione (`GET /cv/canonical`/
      `GET /cover-letter/canonical` + `DiffModal.tsx`, `diffLines` da jsdiff), verificato con un
      browser reale.
-   - Retry automatico quando i patch del CV superano il budget di ±5 caratteri (oggi fallisce con
-     `422`, nessun loop di correzione)
+   - ~~Retry automatico quando i patch del CV superano il budget di ±5 caratteri~~ — fatto in una
+     sessione successiva: fino a due retry mirati solo sugli slot in violazione, e uno slot ancora
+     fuori budget dopo i retry viene scartato singolarmente (`droppedSlots`) invece di far fallire
+     l'intera tailoring con `422` — vedi il blockquote in cima a questo documento e
+     `server/README.md`'s `modules/tailor`.
    - Ingestione CV caricato in PDF (percorso (a)/(b) del piano originale §Fase 6.3 — diverso
      dall'upload `.tex`, resta un gap separato)
    - Verifica con un motore LaTeX reale (tectonic/pdflatex) o una `ANTHROPIC_API_KEY` reale —

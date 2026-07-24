@@ -837,22 +837,35 @@ corta (< 200 caratteri) → 422" di sempre) → carica il canonico → `extractS
 i soli span di prosa modificabili (bullet `\resumeItem`, valori skill) → un prompt
 (`latex-cv-prompt.mjs`) chiede al modello premium un array JSON di patch **per slot**, mostrandogli
 la lunghezza originale di ciascuno → **budget di sicurezza grafica ±5 caratteri per slot**, stesso
-vincolo (e stessa tolleranza) di `patch-latex-content.mjs`: un patch fuori budget fa fallire la
-richiesta con `422` e il dettaglio degli slot in violazione, **nessun retry automatico e nessun
-bypass silenzioso** (a differenza della CLI interattiva, che può chiedere all'utente di riprovare —
-gap onesto, non bloccante) → **guardrail anti-fabbricazione** (`guardrail.mjs`, invariato) su tutti
-i testi patchati insieme, contro `skillGaps.gap` (`jd-skill-gap.mjs`, invariato) → `applyPatches`
-(invariata, span-replace + escape LaTeX automatico) → salvataggio (`documents`, kind='cv',
-format='latex', `applicationId` non nullo) → **compilazione** (`generate-latex.mjs`'s
-`compileLatexFile(..., compileOnly=true)` — è il template arbitrario dell'utente, non quello
-career-ops incorporato, quindi salta la validazione strutturale specifica di quel template, stessa
-distinzione del flag `--compile-only` della CLI) → se compilata, il PDF va su `lib/file-storage.mjs`
-e in `documents` (format='pdf').
+vincolo (e stessa tolleranza) di `patch-latex-content.mjs`.
+
+**Retry automatico sul budget, non più un `422` secco (chiude il gap segnalato nella sessione
+precedente):** se una o più patch escono dal budget, `tailorCvForApplication` non fallisce più
+subito — chiede al modello premium di **riprovare solo gli slot in violazione** (fino a
+`MAX_BUDGET_RETRIES=2` round, `latex-cv-prompt.mjs`'s `buildCvPatchRetryPrompt`, un prompt
+focalizzato che mostra solo gli slot da correggere più la lunghezza del tentativo rifiutato), con
+un'uscita sempre disponibile: il prompt dice esplicitamente che restituire il testo **invariato**
+è una risposta valida, quindi uno slot che il modello non riesce a migliorare entro budget si
+risolve già al primo retry. Se anche dopo `MAX_BUDGET_RETRIES` tentativi una patch resta fuori
+budget, quello specifico slot viene **scartato** (si tiene il testo originale, non patchato) invece
+di far fallire l'intera tailoring — riportato onestamente in `droppedSlots` nella risposta (id +
+motivo), mai un fallimento silenzioso. Il costo di ogni round di retry si somma a `costUsd`. Segue →
+**guardrail anti-fabbricazione** (`guardrail.mjs`, invariato) su tutti i testi patchati (dopo il
+retry loop, al netto degli slot scartati) insieme, contro `skillGaps.gap` (`jd-skill-gap.mjs`,
+invariato) → `applyPatches` (invariata, span-replace + escape LaTeX automatico) → salvataggio
+(`documents`, kind='cv', format='latex', `applicationId` non nullo) → **compilazione**
+(`generate-latex.mjs`'s `compileLatexFile(..., compileOnly=true)` — è il template arbitrario
+dell'utente, non quello career-ops incorporato, quindi salta la validazione strutturale specifica
+di quel template, stessa distinzione del flag `--compile-only` della CLI) → se compilata, il PDF va
+su `lib/file-storage.mjs` e in `documents` (format='pdf'). La classe `LengthBudgetError` (e il
+corrispondente ramo `422` nel gestore errori di `routes.mjs`) è stata rimossa insieme al vecchio
+comportamento "fallisce sempre" — non più raggiungibile da questo percorso.
 
 ```bash
 curl -b session.txt -X POST http://localhost:3000/tailor/cv/upload -F "file=@resume.tex"
 curl -b session.txt -X POST http://localhost:3000/tailor/<applicationId>/cv
-# {"document": {...}, "patchedSlotCount": N, "model": "...", "costUsd": ..., "compile": {"compiled": bool, ...}}
+# {"document": {...}, "patchedSlotCount": N, "model": "...", "costUsd": ..., "budgetRetries": N,
+#  "droppedSlots": [{"id": "...", "reason": "..."}], "compile": {"compiled": bool, ...}}
 ```
 
 #### Cover letter (`run-cover-letter-tailor.mjs`)
@@ -938,6 +951,22 @@ reale):**
   non disabilita l'altro), entrambi hanno raggiunto lo stesso confine `401` mostrato correttamente
   come "tailoring failed" sotto il pulsante giusto.
 
+**Il retry-loop sul budget CV, verificato end-to-end contro Postgres reale con l'SDK Anthropic
+monkey-patchato** (`Messages.prototype.create` — stesso confine di rete intercettato, nessuna
+chiamata reale, ma a differenza del confine `401` questo permette di controllare esattamente cosa
+"risponde" il modello, necessario per esercitare un percorso che dipende dal *contenuto* della
+risposta, non solo dalla sua riuscita): tre scenari reali, un utente/CV/applicazioni reali creati e
+puliti nello script di verifica, tre chiamate reali a `tailorCvForApplication`. (1) primo tentativo
+fuori budget su uno slot, dentro budget su un altro → un solo retry, nessuno slot scartato,
+`patchedSlotCount: 2` (entrambi gli slot, incluso quello corretto al retry) — **PASS**. (2) primo
+tentativo e due retry consecutivi tutti fuori budget → `budgetRetries: 2` (il tetto), lo slot finisce
+in `droppedSlots` con il motivo corretto, `patchedSlotCount: 0` (l'unica patch proposta era proprio
+quella scartata) — **PASS**. (3) il retry non menziona affatto lo slot violante (il modello lo
+"dimentica" invece di dichiararlo esplicitamente invariato) → trattato correttamente come "lascialo
+invariato", nessuno scarto necessario, nessun errore — **PASS**. Lo script di verifica non è stato
+committato (temporaneo, cancellato dopo l'uso, come da convenzione di questo progetto per gli script
+usa-e-getta).
+
 **Limiti onesti, non silenziosi:**
 - **Nessun motore LaTeX in questo ambiente** (tectonic/pdflatex non installati) — entrambi i
   percorsi sono verificati fino al tentativo di compilazione compreso, mai con una compilazione
@@ -947,8 +976,6 @@ reale):**
   Anthropic in questo ambiente.
 - **Solo LaTeX, non HTML** (scelta esplicita, D8) — nessun meccanismo di slot-extraction per
   template HTML arbitrari.
-- **Nessun retry automatico sul budget di ±5 caratteri** (CV) — un `422` termina la richiesta,
-  l'utente deve rilanciare il tailoring da capo.
 - **Interazione upload via file-picker non verificata con un browser automatizzato** (solo via
   `curl` multipart reale) — lo strumento di automazione browser disponibile in questo ambiente non
   supporta la selezione di file nativa; la UI è stata verificata visivamente (rendering corretto dei
@@ -1173,6 +1200,20 @@ route reale sopra queste tabelle.
       isolamento cross-utente, `401` senza sessione). **Non ancora fatto:** invio (per scelta
       esplicita), testato solo su Greenhouse (non Lever/Workday/altri con un `mode='auto'` reale),
       nessun retry/correzione assistita per un campo saltato.
+- [x] Fase 6, retry automatico sul budget CV (chiude il gap lasciato aperto dalle due voci sopra):
+      `tailorCvForApplication` non fallisce più con `422` alla prima patch fuori dal budget di ±5
+      caratteri — riprova solo gli slot in violazione fino a due volte
+      (`buildCvPatchRetryPrompt`), e se anche dopo i retry una patch resta fuori budget scarta solo
+      quello slot (`droppedSlots` nella risposta, con motivo) invece di bloccare l'intera
+      tailoring. `LengthBudgetError` e il suo ramo `422` in `routes.mjs` sono stati rimossi, non
+      più raggiungibili. Verificato end-to-end contro Postgres reale con l'SDK Anthropic
+      monkey-patchato (`Messages.prototype.create`, non solo il confine di rete ma il *contenuto*
+      della risposta, necessario per un percorso che dipende da cosa "risponde" il modello): tre
+      scenari reali, tutti **PASS** — retry che rientra nel budget, retry esaurito con scarto
+      corretto, retry che omette lo slot trattato come "invariato" — vedi `modules/tailor` sopra
+      per il dettaglio. Frontend (`swipe-web/`'s `TrackerPage.tsx`): un badge ⚠️ con tooltip mostra
+      gli slot scartati quando presenti, verificato con un browser reale (`window.fetch`
+      monkey-patchato per la sola chiamata di tailoring, stesso trucco già usato per la vista diff).
 - [ ] Tutto il resto oltre la Fase 7: ingestione CV caricato in PDF (percorso diverso
       dall'upload `.tex`), invio candidatura con conferma esplicita, Fase 9 (hardening/deploy) —
       vedi [ROADMAP-APP.md](../ROADMAP-APP.md)

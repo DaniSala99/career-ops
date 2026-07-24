@@ -54,6 +54,7 @@ interface TailorOutcome {
   compile: CompileResult;
   documentId: string;
   content?: string; // populated for 'cv' (the patched .tex) — cover-letter content is fetched on demand for the diff view
+  droppedSlots?: { id: string; reason: string }[]; // 'cv' only — slots the budget-retry loop couldn't fit, left unpatched
 }
 
 interface DiffSection { label: string; oldText: string; newText: string; }
@@ -126,6 +127,7 @@ export function TrackerPage() {
           compile: result.compile,
           documentId: result.document.id,
           content: kind === 'cv' ? (result as Awaited<ReturnType<typeof tailorCvForApplication>>).document.content : undefined,
+          droppedSlots: kind === 'cv' ? (result as Awaited<ReturnType<typeof tailorCvForApplication>>).droppedSlots : undefined,
         },
       }));
     } catch (err) {
@@ -444,6 +446,14 @@ function TailorActions({
                 >
                   {diffLoading === key ? 'Carico…' : '📝 Vedi differenze'}
                 </button>
+                {result.droppedSlots && result.droppedSlots.length > 0 && (
+                  <span
+                    className="tailor-warning"
+                    title={result.droppedSlots.map((d) => d.reason).join('\n')}
+                  >
+                    ⚠️ {result.droppedSlots.length} {result.droppedSlots.length === 1 ? 'sezione lasciata' : 'sezioni lasciate'} invariata (budget)
+                  </span>
+                )}
               </>
             )}
           </div>

@@ -5,7 +5,6 @@ import {
   UnsupportedLatexLayoutError,
   StructuringError as CvStructuringError,
   FabricationGuardrailError as CvFabricationGuardrailError,
-  LengthBudgetError,
 } from './run-cv-tailor.mjs';
 import {
   uploadCanonicalCoverLetter,
@@ -65,13 +64,12 @@ export default async function tailorRoutes(app) {
       || err instanceof MissingBundleFilesError
       || err instanceof CvStructuringError
       || err instanceof CoverLetterStructuringError
-      || err instanceof LengthBudgetError
       || err instanceof CandidateConstantPatchError
       || err instanceof CvFabricationGuardrailError
       || err instanceof CoverLetterFabricationGuardrailError
     ) {
       reply.code(422);
-      return reply.send({ error: err.message, ...(err.violations ? { violations: err.violations } : {}), ...(err.overBudget ? { overBudget: err.overBudget } : {}) });
+      return reply.send({ error: err.message, ...(err.violations ? { violations: err.violations } : {}) });
     }
     app.log.error({ err }, 'tailor request failed');
     reply.code(500);

@@ -113,6 +113,17 @@ made (D1-D5+).
    touched. See `ROADMAP-APP-V2.md` for the consolidated, up-to-date state/decisions/open-doubts
    audit and the reordered next-steps plan — check it (and both READMEs) fresh each session rather
    than trusting this note, since those are the one place this can't silently drift.
+   **A later session closed one of Fase 6's two remaining gaps**: `tailorCvForApplication` no
+   longer fails outright the first time a proposed CV patch breaks the ±5-character budget — it
+   retries just the violating slot(s) with the model (up to twice) and, if a slot still can't fit,
+   drops only that slot (keeping the user's original wording) instead of failing the whole
+   tailoring, reported transparently via a new `droppedSlots` field. Verified end-to-end against
+   real Postgres with the Anthropic SDK's network call monkey-patched (not just the usual 401
+   boundary — this needed the model's actual *response content* under control, across three
+   scenarios: retry succeeds within budget, retries exhausted and the slot is dropped, retry omits
+   the slot and it's treated as "leave unchanged" — all three passed). `swipe-web/`'s Tracker shows
+   a ⚠️ badge with a tooltip when a tailoring result includes dropped slots, verified with a real
+   browser session. HTML upload remains the one open Fase 6 gap.
 
 Note: this section lives in `CLAUDE.md` (not `modes/_custom.md`) specifically so it travels with
 `git clone`/Codespaces — `modes/_custom.md` is gitignored (local-machine-only by design, see its

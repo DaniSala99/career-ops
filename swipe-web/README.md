@@ -369,6 +369,22 @@ or cover letter from zero. See `server/DECISIONS.md`'s D6 (superseded) and D8 fo
   token field, a file-attach field with no compiled PDF yet, and fields recognized as portfolio/work-
   authorization but left blank because those profile fields weren't set) — zero console errors.
 
+## Verified (CV budget-retry badge — later session)
+
+`server/`'s `tailorCvForApplication` no longer fails outright the first time a proposed CV patch
+breaks the ±5-character graphics-safety budget — it retries just the violating slot(s) with the
+model (up to twice) and, if a slot still can't fit after retrying, drops only that slot (leaving
+the original wording) instead of failing the whole tailoring, reporting it via a new
+`droppedSlots` field on the tailor response (see `server/README.md`'s `modules/tailor`).
+`TrackerPage.tsx`'s `TailorActions` surfaces this: when a "Tailor CV" result includes
+`droppedSlots`, a `⚠️ N sezione/i lasciata/e invariata (budget)` note appears next to the PDF/diff
+buttons, with a `title` tooltip listing each drop's reason. Verified with a real browser session
+(`window.fetch` monkey-patched for just the `POST /tailor/:id/cv` call, same trick already used for
+the diff view — a real tailored response needs a live `ANTHROPIC_API_KEY`): the note rendered with
+the correct count and the correct tooltip text (read directly from the DOM's `title` attribute, not
+just visually), zero console errors, and reloading the page (restoring the real `fetch`) left the
+rest of the Tracker working normally. `tsc -b` and `oxlint` both pass clean on the changed files.
+
 ## What's not here yet (honest gaps, not silent ones)
 
 - **No submit action anywhere in Fase 7, by deliberate choice** (D9) — `ApplyPreviewModal.tsx` has
@@ -398,9 +414,6 @@ or cover letter from zero. See `server/DECISIONS.md`'s D6 (superseded) and D8 fo
 - **HTML upload not supported, only LaTeX** — deliberate scope decision (`server/DECISIONS.md`
   D8): the CLI never had a "bring your own template" mode for HTML, only for LaTeX, so
   there's no slot-extraction mechanism to reuse for an arbitrary HTML CV/cover letter yet.
-- **No automatic retry when the CV's ±5-character patch budget is exceeded** — the request
-  just fails with the violating slots listed; the user has to re-trigger tailoring, there's
-  no "shorten this and try again" loop yet.
 - **File-upload interaction untested with an automated browser** — the browser-automation
   tool available in this environment can't drive a native file picker, so only the visual
   rendering of the upload fields was verified that way; the actual multipart upload was

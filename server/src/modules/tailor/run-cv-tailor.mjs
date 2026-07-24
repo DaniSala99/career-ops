@@ -12,13 +12,14 @@ import { extractJdSkills, classifySkillGaps } from '../../../../jd-skill-gap.mjs
 import { detectFamily, extractSlots, applyPatches, UNSUPPORTED_HINT } from '../../../../lib/latex-content.mjs';
 import { compileLatexFile } from '../../../../generate-latex.mjs';
 import { checkNoFabrication } from './guardrail.mjs';
-import { buildCvPatchPrompt } from './latex-cv-prompt.mjs';
+import { buildCvPatchPrompt, buildCvPatchRetryPrompt } from './latex-cv-prompt.mjs';
 import { createDocument, getCanonicalDocument, getLatestTailoredDocument } from './documents-repo.mjs';
 import { saveFile } from '../../lib/file-storage.mjs';
 import { ApplicationNotFoundError, InsufficientJdError } from './errors.mjs';
 
 const MIN_JD_LENGTH = 200;
 const LENGTH_TOLERANCE_CHARS = 5; // same graphics-safety budget as patch-latex-content.mjs
+const MAX_BUDGET_RETRIES = 2; // per-application, not per-slot — see tailorCvForApplication's retry loop
 
 export class UnsupportedLatexLayoutError extends Error {
   constructor() {
@@ -39,15 +40,6 @@ export class FabricationGuardrailError extends Error {
     super(`tailored CV introduced skill(s) not present in the canonical CV or JD-gap-classified as missing: ${violations.join(', ')} — rejected, not saved`);
     this.name = 'FabricationGuardrailError';
     this.violations = violations;
-  }
-}
-
-export class LengthBudgetError extends Error {
-  constructor(overBudget) {
-    const lines = overBudget.map((r) => `${r.id}: ${r.originalLength} -> ${r.newLength} chars (${r.delta > 0 ? '+' : ''}${r.delta}, tolerance ±${LENGTH_TOLERANCE_CHARS})`);
-    super(`patches exceed the ±${LENGTH_TOLERANCE_CHARS}-character graphics-safety budget:\n${lines.join('\n')}`);
-    this.name = 'LengthBudgetError';
-    this.overBudget = overBudget;
   }
 }
 
@@ -103,31 +95,68 @@ export async function tailorCvForApplication(userId, applicationId) {
   if (!family) throw new UnsupportedLatexLayoutError(); // defensive — upload already validated this
 
   const slots = extractSlots(canonical.content, family);
+  const slotById = new Map(slots.map((s) => [s.id, s]));
   const jdSkills = extractJdSkills(jdText);
   const skillGaps = classifySkillGaps(jdSkills, canonical.content);
 
   const { systemPrompt, userMessage } = buildCvPatchPrompt({ slots, jdText, company: job.company, role: job.title });
   const model = config.llm.premiumModel;
   const result = await callModel({ model, systemPrompt, userMessage, tier: 'premium' });
+  let totalCostUsd = estimateCostUsd(model, result.usage) ?? 0;
 
-  const patches = parsePatches(result.text);
+  let patches = parsePatches(result.text);
   const slotIds = new Set(slots.map((s) => s.id));
   const unknown = patches.filter((p) => !slotIds.has(p.id));
   if (unknown.length > 0) {
     throw new StructuringError(`model proposed patches for unknown slot ids: ${unknown.map((p) => p.id).join(', ')}`);
   }
 
-  const slotById = new Map(slots.map((s) => [s.id, s]));
-  const overBudget = patches
-    .map((p) => {
-      const slot = slotById.get(p.id);
-      const delta = p.text.length - slot.text.length;
-      return { id: p.id, originalLength: slot.text.length, newLength: p.text.length, delta };
-    })
-    .filter((r) => Math.abs(r.delta) > LENGTH_TOLERANCE_CHARS);
-  if (overBudget.length > 0) {
-    throw new LengthBudgetError(overBudget);
+  // Budget-violation retry loop: instead of failing the whole tailoring on a
+  // single over-length slot, ask the model to retry just the violating
+  // slot(s) up to MAX_BUDGET_RETRIES times. Converges quickly in practice —
+  // "return the original text unchanged" is always a valid, in-budget
+  // response the retry prompt explicitly offers, so a slot that truly can't
+  // be improved within budget resolves on the first retry.
+  let overBudget = computeOverBudget(patches, slotById);
+  let budgetRetries = 0;
+  while (overBudget.length > 0 && budgetRetries < MAX_BUDGET_RETRIES) {
+    budgetRetries += 1;
+    const violatingIds = new Set(overBudget.map((r) => r.id));
+    const retrySlots = overBudget.map((r) => slotById.get(r.id));
+    const retryPrompt = buildCvPatchRetryPrompt({ slots: retrySlots, jdText, company: job.company, role: job.title, violations: overBudget });
+    const retryResult = await callModel({ model, systemPrompt: retryPrompt.systemPrompt, userMessage: retryPrompt.userMessage, tier: 'premium' });
+    totalCostUsd += estimateCostUsd(model, retryResult.usage) ?? 0;
+
+    const retryPatches = parsePatches(retryResult.text);
+    const unauthorized = retryPatches.filter((p) => !violatingIds.has(p.id));
+    if (unauthorized.length > 0) {
+      throw new StructuringError(`retry proposed patches for slot ids outside the requested retry set: ${unauthorized.map((p) => p.id).join(', ')}`);
+    }
+    const retryById = new Map(retryPatches.map((p) => [p.id, p]));
+
+    // A violating slot the retry didn't mention at all falls back to its
+    // original text too — same as an explicit "unchanged" response.
+    patches = patches.map((p) => (violatingIds.has(p.id) ? (retryById.get(p.id) ?? { id: p.id, text: slotById.get(p.id).text }) : p));
+
+    overBudget = computeOverBudget(patches, slotById);
   }
+
+  // Retries exhausted and the model still can't fit these — drop just those
+  // patches (leave the original wording) rather than failing the whole
+  // tailoring. Reported honestly via droppedSlots, not silently swallowed.
+  const droppedSlots = overBudget.map((r) => ({
+    id: r.id,
+    reason: `model could not fit a patch within the ±${LENGTH_TOLERANCE_CHARS}-character budget after ${budgetRetries} retr${budgetRetries === 1 ? 'y' : 'ies'} — left unpatched`,
+  }));
+  if (overBudget.length > 0) {
+    const stillViolatingIds = new Set(overBudget.map((r) => r.id));
+    patches = patches.filter((p) => !stillViolatingIds.has(p.id));
+  }
+
+  // Slots patched back to their exact original text (an explicit "unchanged"
+  // retry response, or the drop-fallback above) carry no real change — drop
+  // them so the guardrail and diff view reflect only actual edits.
+  patches = patches.filter((p) => p.text !== slotById.get(p.id).text);
 
   const guardrail = checkNoFabrication(patches.map((p) => p.text).join('\n'), skillGaps.gap);
   if (!guardrail.ok) {
@@ -149,9 +178,21 @@ export async function tailorCvForApplication(userId, applicationId) {
     document,
     patchedSlotCount: patches.length,
     model,
-    costUsd: estimateCostUsd(model, result.usage),
+    costUsd: totalCostUsd,
+    budgetRetries,
+    droppedSlots,
     compile,
   };
+}
+
+function computeOverBudget(patches, slotById) {
+  return patches
+    .map((p) => {
+      const slot = slotById.get(p.id);
+      const delta = p.text.length - slot.text.length;
+      return { id: p.id, originalLength: slot.text.length, newLength: p.text.length, delta };
+    })
+    .filter((r) => Math.abs(r.delta) > LENGTH_TOLERANCE_CHARS);
 }
 
 function parsePatches(text) {
