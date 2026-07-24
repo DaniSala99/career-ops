@@ -1,6 +1,7 @@
 import { pathToFileURL } from 'node:url';
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
+import multipart from '@fastify/multipart';
 import { config } from './config.mjs';
 import { checkDatabaseConnection, closeDatabaseConnection } from './db/client.mjs';
 import { checkRedisConnection, closeRedisConnection } from './redis.mjs';
@@ -18,6 +19,8 @@ import settingsRoutes from './modules/settings/routes.mjs';
 import analyticsRoutes from './modules/analytics/routes.mjs';
 import applyAnalysisRoutes from './modules/apply-analysis/routes.mjs';
 import tailorRoutes from './modules/tailor/routes.mjs';
+import applicantProfileRoutes from './modules/applicant-profile/routes.mjs';
+import applyRoutes from './modules/apply/routes.mjs';
 
 export function buildApp() {
   const app = Fastify({
@@ -30,6 +33,10 @@ export function buildApp() {
   // credentials: true — session cookies from a future browser frontend need
   // to cross origins; no behavior change for curl/non-cookie clients.
   app.register(cors, { origin: !config.isProduction, credentials: true });
+  // Uploads are the user's own .tex CV / cover-letter bundle (Fase 6, D8 in
+  // DECISIONS.md) — small text files plus at most a small signature image,
+  // never anything resembling a large binary, hence the modest byte cap.
+  app.register(multipart, { limits: { fileSize: 5 * 1024 * 1024, files: 10 } });
 
   app.get('/health', async (_request, reply) => {
     const checks = { db: 'unknown', redis: 'unknown' };
@@ -68,6 +75,8 @@ export function buildApp() {
   app.register(analyticsRoutes, { prefix: '/analytics' });
   app.register(applyAnalysisRoutes, { prefix: '/apply-analysis' });
   app.register(tailorRoutes, { prefix: '/tailor' });
+  app.register(applicantProfileRoutes, { prefix: '/me/applicant-profile' });
+  app.register(applyRoutes, { prefix: '/apply' });
 
   app.addHook('onClose', async () => {
     await Promise.all([closeDatabaseConnection(), closeRedisConnection(), closeHeadlessBrowser()]);

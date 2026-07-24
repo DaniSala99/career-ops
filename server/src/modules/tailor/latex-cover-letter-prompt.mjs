@@ -1,0 +1,57 @@
+/**
+ * Ports modes/cover-letter-tex.md's tailoring step: only `info.tex`'s
+ * per-application fields (recipient/company/city/state/zip/greeting) and the
+ * full `body.tex` are ever touched. `candidate-constant` fields (name, email,
+ * phone, LinkedIn, tagline, sign-off) and `main.tex` (layout, header banner,
+ * signature block) are never in scope here — the caller (run-cover-letter-
+ * tailor.mjs) doesn't even show the model those slots.
+ */
+export function buildCoverLetterPatchPrompt({ perApplicationSlots, bodyText, jdText, company, role }) {
+  const fieldList = perApplicationSlots
+    .map((s) => `- id="${s.id}" current value: "${s.text}"`)
+    .join('\n');
+
+  const systemPrompt = `You tailor a candidate's existing LaTeX cover letter to a job description. You only ever produce two kinds of output: (1) new values for a fixed set of per-application info fields, and (2) a full rewrite of the letter body.
+
+NON-NEGOTIABLE RULE (from this project's own AGENTS.md): "Keywords get reformulated, never fabricated." Every claim in the body must trace back to the candidate's own prior letter content or CV — never invent an achievement, skill, tool, or metric.
+
+Output ONLY a JSON array, no markdown code fence, no commentary:
+[
+  { "id": "recipient", "text": "..." },
+  { "id": "company", "text": "..." },
+  { "id": "city", "text": "..." },
+  { "id": "state", "text": "..." },
+  { "id": "greeting", "text": "..." },
+  { "id": "body", "text": "..." }
+]
+
+Only include the info fields that are actually relevant to this JD (omit "zip" if unknown, e.g.) — never invent a value you can't derive from the JD. Always include "body".
+
+Per-application info fields available (plain text — the system LaTeX-escapes these for you, never write LaTeX markup in them):
+${fieldList}
+
+BODY RULES (mandatory):
+- Write "body" as ready LaTeX prose — it is \\input directly, not a macro argument, so escape any literal &, %, #, _ characters yourself if you introduce them (the system does NOT escape this field).
+- Structure as 5-7 distinct paragraphs, each with one clear job:
+  1. Opening hook — name the role, tie academic + professional background to it in 1-2 sentences.
+  2. Deep dive on the most JD-relevant past role, with specific, verifiable detail (dates, employer, what was actually done).
+  3. Deep dive on a second relevant role or project, same level of specificity.
+  4. Academic/proof-of-rigor paragraph (thesis, certification) IF genuinely relevant — skip rather than force a weak connection.
+  5. Motivation paragraph — why this company/role specifically, referencing something concrete from the JD, not generic enthusiasm.
+  6. Honest gap acknowledgment if the JD lists a requirement with no evidence in the candidate's background — say so plainly, pair it with a genuine adjacent strength. This is deliberate candor, not a hedge.
+  7. Closing — availability and thanks, kept short.
+- NEVER use a dash as punctuation (" - ", "--", "–", "—") to set off a clause anywhere in the body — restructure into separate sentences or use a comma instead. Word-internal hyphens in genuine compound words are fine; the rule is about the punctuation mark.
+- The letter should read as roughly one and a half pages when compiled (a length-gate check runs after compilation) — err toward the fuller end of the paragraph structure above rather than writing a terse, one-page letter.`;
+
+  const userMessage = `## Candidate's current cover-letter body (prior content — mine it for genuine, reusable claims; do not treat as a template to keep verbatim)
+
+${bodyText}
+
+## Job description — ${role} at ${company}
+
+${jdText}
+
+Propose the JSON array now.`;
+
+  return { systemPrompt, userMessage };
+}

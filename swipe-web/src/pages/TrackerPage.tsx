@@ -1,6 +1,13 @@
 import { useEffect, useState } from 'react';
-import { fetchApplications, updateApplicationStatus, triggerApplyAnalysis, triggerTailorCv } from '../lib/queries';
-import { TailoredCvModal } from '../components/TailoredCvModal';
+import {
+  fetchApplications, updateApplicationStatus, triggerApplyAnalysis,
+  tailorCvForApplication, tailorCoverLetterForApplication, downloadTailoredPdf,
+  fetchCanonicalCv, fetchCanonicalCoverLetter, fetchBundleFile,
+  prepareApplication,
+} from '../lib/queries';
+import type { CompileResult, ApplyPreviewReport } from '../lib/queries';
+import { DiffModal } from '../components/DiffModal';
+import { ApplyPreviewModal } from '../components/ApplyPreviewModal';
 import type { ApplicationEntry, ApplicationStatus, ApplyAnalysisVerdict } from '../lib/types';
 import { ApiError } from '../lib/api';
 
@@ -38,15 +45,34 @@ const MODE_BADGE: Record<ApplyAnalysisVerdict['mode'], { emoji: string; label: s
 // once after that window picks up the result without polling forever.
 const ANALYSIS_REFRESH_DELAY_MS = 5000;
 
+// Fase 6, D8 (server/DECISIONS.md): the system never authors a CV or cover
+// letter from scratch. These two actions tailor the user's OWN uploaded
+// documents (Settings page) in place for one application — see
+// server/README.md's modules/tailor.
+interface TailorOutcome {
+  kind: 'cv' | 'cover_letter';
+  compile: CompileResult;
+  documentId: string;
+  content?: string; // populated for 'cv' (the patched .tex) — cover-letter content is fetched on demand for the diff view
+}
+
+interface DiffSection { label: string; oldText: string; newText: string; }
+interface DiffState { title: string; sections: DiffSection[]; }
+
 export function TrackerPage() {
   const [entries, setEntries] = useState<ApplicationEntry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [closedOpen, setClosedOpen] = useState(false);
   const [dragOverColumn, setDragOverColumn] = useState<ApplicationStatus | null>(null);
   const [analyzing, setAnalyzing] = useState<Set<string>>(new Set());
-  const [tailoring, setTailoring] = useState<Set<string>>(new Set());
+  const [tailoring, setTailoring] = useState<Set<string>>(new Set()); // keyed "{applicationId}:{kind}"
   const [tailorErrors, setTailorErrors] = useState<Record<string, string>>({});
-  const [viewingDoc, setViewingDoc] = useState<{ company: string; content: string } | null>(null);
+  const [tailorResults, setTailorResults] = useState<Record<string, TailorOutcome>>({});
+  const [diff, setDiff] = useState<DiffState | null>(null);
+  const [diffLoading, setDiffLoading] = useState<string | null>(null); // key of the row currently loading a diff
+  const [applyPreparing, setApplyPreparing] = useState<Set<string>>(new Set());
+  const [applyErrors, setApplyErrors] = useState<Record<string, string>>({});
+  const [applyPreview, setApplyPreview] = useState<{ applicationId: string; company: string; report: ApplyPreviewReport } | null>(null);
 
   function reload() {
     fetchApplications().then(setEntries).catch((err) => setError(err.message));
@@ -85,17 +111,78 @@ export function TrackerPage() {
       });
   }
 
-  async function tailorCv(applicationId: string, company: string) {
-    setTailoring((current) => new Set(current).add(applicationId));
-    setTailorErrors((current) => { const next = { ...current }; delete next[applicationId]; return next; });
+  async function runTailor(applicationId: string, kind: 'cv' | 'cover_letter') {
+    const key = `${applicationId}:${kind}`;
+    setTailoring((current) => new Set(current).add(key));
+    setTailorErrors((current) => { const next = { ...current }; delete next[key]; return next; });
     try {
-      const doc = await triggerTailorCv(applicationId);
-      setViewingDoc({ company, content: doc.content });
+      const result = kind === 'cv'
+        ? await tailorCvForApplication(applicationId)
+        : await tailorCoverLetterForApplication(applicationId);
+      setTailorResults((current) => ({
+        ...current,
+        [key]: {
+          kind,
+          compile: result.compile,
+          documentId: result.document.id,
+          content: kind === 'cv' ? (result as Awaited<ReturnType<typeof tailorCvForApplication>>).document.content : undefined,
+        },
+      }));
     } catch (err) {
       const message = err instanceof ApiError ? err.message : 'Errore imprevisto';
-      setTailorErrors((current) => ({ ...current, [applicationId]: message }));
+      setTailorErrors((current) => ({ ...current, [key]: message }));
     } finally {
       setTailoring((current) => {
+        const next = new Set(current);
+        next.delete(key);
+        return next;
+      });
+    }
+  }
+
+  async function openDiff(applicationId: string, kind: 'cv' | 'cover_letter', company: string) {
+    const key = `${applicationId}:${kind}`;
+    const result = tailorResults[key];
+    if (!result) return;
+    setDiffLoading(key);
+    try {
+      if (kind === 'cv') {
+        const canonical = await fetchCanonicalCv();
+        setDiff({
+          title: `CV — ${company}`,
+          sections: [{ label: 'CV (.tex)', oldText: canonical.content, newText: result.content ?? '' }],
+        });
+      } else {
+        const [canonical, tailoredInfo, tailoredBody] = await Promise.all([
+          fetchCanonicalCoverLetter(),
+          fetchBundleFile(applicationId, result.documentId, 'info.tex'),
+          fetchBundleFile(applicationId, result.documentId, 'body.tex'),
+        ]);
+        setDiff({
+          title: `Cover letter — ${company}`,
+          sections: [
+            { label: 'info.tex', oldText: canonical.infoTex, newText: tailoredInfo },
+            { label: 'body.tex', oldText: canonical.bodyTex, newText: tailoredBody },
+          ],
+        });
+      }
+    } catch (err) {
+      setTailorErrors((current) => ({ ...current, [key]: err instanceof ApiError ? err.message : 'Errore nel caricare le differenze' }));
+    } finally {
+      setDiffLoading(null);
+    }
+  }
+
+  async function runPrepareApplication(applicationId: string, company: string) {
+    setApplyPreparing((current) => new Set(current).add(applicationId));
+    setApplyErrors((current) => { const next = { ...current }; delete next[applicationId]; return next; });
+    try {
+      const { report } = await prepareApplication(applicationId);
+      setApplyPreview({ applicationId, company, report });
+    } catch (err) {
+      setApplyErrors((current) => ({ ...current, [applicationId]: err instanceof ApiError ? err.message : 'Errore imprevisto' }));
+    } finally {
+      setApplyPreparing((current) => {
         const next = new Set(current);
         next.delete(applicationId);
         return next;
@@ -143,7 +230,13 @@ export function TrackerPage() {
             onAnalyze={analyzeJob}
             tailoring={tailoring}
             tailorErrors={tailorErrors}
-            onTailor={tailorCv}
+            tailorResults={tailorResults}
+            onTailor={runTailor}
+            diffLoading={diffLoading}
+            onOpenDiff={openDiff}
+            applyPreparing={applyPreparing}
+            applyErrors={applyErrors}
+            onPrepareApplication={runPrepareApplication}
           />
         ))}
       </div>
@@ -167,14 +260,25 @@ export function TrackerPage() {
               onAnalyze={analyzeJob}
               tailoring={tailoring}
               tailorErrors={tailorErrors}
-              onTailor={tailorCv}
+              tailorResults={tailorResults}
+              onTailor={runTailor}
+              diffLoading={diffLoading}
+              onOpenDiff={openDiff}
+              applyPreparing={applyPreparing}
+              applyErrors={applyErrors}
+              onPrepareApplication={runPrepareApplication}
             />
           ))}
         </div>
       )}
-
-      {viewingDoc && (
-        <TailoredCvModal company={viewingDoc.company} content={viewingDoc.content} onClose={() => setViewingDoc(null)} />
+      {diff && <DiffModal title={diff.title} sections={diff.sections} onClose={() => setDiff(null)} />}
+      {applyPreview && (
+        <ApplyPreviewModal
+          company={applyPreview.company}
+          report={applyPreview.report}
+          applicationId={applyPreview.applicationId}
+          onClose={() => setApplyPreview(null)}
+        />
       )}
     </div>
   );
@@ -192,12 +296,19 @@ interface ColumnProps {
   onAnalyze: (jobId: string) => void;
   tailoring: Set<string>;
   tailorErrors: Record<string, string>;
-  onTailor: (applicationId: string, company: string) => void;
+  tailorResults: Record<string, TailorOutcome>;
+  onTailor: (applicationId: string, kind: 'cv' | 'cover_letter') => void;
+  diffLoading: string | null;
+  onOpenDiff: (applicationId: string, kind: 'cv' | 'cover_letter', company: string) => void;
+  applyPreparing: Set<string>;
+  applyErrors: Record<string, string>;
+  onPrepareApplication: (applicationId: string, company: string) => void;
 }
 
 function KanbanColumn({
   label, entries, isDragOver, onDragOver, onDragLeave, onDrop, onStatusChange,
-  analyzing, onAnalyze, tailoring, tailorErrors, onTailor,
+  analyzing, onAnalyze, tailoring, tailorErrors, tailorResults, onTailor, diffLoading, onOpenDiff,
+  applyPreparing, applyErrors, onPrepareApplication,
 }: ColumnProps) {
   return (
     <div
@@ -240,15 +351,29 @@ function KanbanColumn({
                 {analyzing.has(job.id) ? 'Analisi in corso…' : 'Analizza candidatura'}
               </button>
             )}
-            <button
-              type="button"
-              className="link-btn kanban-analyze-btn"
-              disabled={tailoring.has(application.id)}
-              onClick={() => onTailor(application.id, job.company)}
-            >
-              {tailoring.has(application.id) ? 'Genero il CV…' : 'Genera CV su misura'}
-            </button>
-            {tailorErrors[application.id] && <span className="tailor-error">{tailorErrors[application.id]}</span>}
+            <TailorActions
+              applicationId={application.id}
+              company={job.company}
+              tailoring={tailoring}
+              tailorErrors={tailorErrors}
+              tailorResults={tailorResults}
+              onTailor={onTailor}
+              diffLoading={diffLoading}
+              onOpenDiff={onOpenDiff}
+            />
+            {applyAnalysis?.mode === 'auto' && (
+              <div className="tailor-action-row">
+                <button
+                  type="button"
+                  className="link-btn"
+                  disabled={applyPreparing.has(application.id)}
+                  onClick={() => onPrepareApplication(application.id, job.company)}
+                >
+                  {applyPreparing.has(application.id) ? 'Compilo il modulo…' : '📋 Prepara candidatura (anteprima)'}
+                </button>
+                {applyErrors[application.id] && <span className="tailor-error">{applyErrors[application.id]}</span>}
+              </div>
+            )}
             {/* Accessible/mobile fallback for the drag gesture — a touch
                device dragging a native draggable div between columns is
                unreliable (untested here, see swipe-web/README.md's open
@@ -264,6 +389,66 @@ function KanbanColumn({
         ))}
         {entries.length === 0 && <p className="kanban-empty">—</p>}
       </div>
+    </div>
+  );
+}
+
+interface TailorActionsProps {
+  applicationId: string;
+  company: string;
+  tailoring: Set<string>;
+  tailorErrors: Record<string, string>;
+  tailorResults: Record<string, TailorOutcome>;
+  onTailor: (applicationId: string, kind: 'cv' | 'cover_letter') => void;
+  diffLoading: string | null;
+  onOpenDiff: (applicationId: string, kind: 'cv' | 'cover_letter', company: string) => void;
+}
+
+const TAILOR_LABELS: Record<'cv' | 'cover_letter', string> = { cv: 'CV', cover_letter: 'Cover letter' };
+
+/** One row per document kind (cv/cover_letter): a tailor button, then its own compile/error state — see server/DECISIONS.md D8. */
+function TailorActions({
+  applicationId, company, tailoring, tailorErrors, tailorResults, onTailor, diffLoading, onOpenDiff,
+}: TailorActionsProps) {
+  return (
+    <div className="tailor-actions">
+      {(['cv', 'cover_letter'] as const).map((kind) => {
+        const key = `${applicationId}:${kind}`;
+        const busy = tailoring.has(key);
+        const result = tailorResults[key];
+        const errorMsg = tailorErrors[key];
+        return (
+          <div key={kind} className="tailor-action-row">
+            <button type="button" className="link-btn" disabled={busy} onClick={() => onTailor(applicationId, kind)}>
+              {busy ? `Tailoro ${TAILOR_LABELS[kind]}…` : `Tailor ${TAILOR_LABELS[kind]}`}
+            </button>
+            {errorMsg && <span className="tailor-error">{errorMsg}</span>}
+            {result && result.kind === kind && (
+              <>
+                {result.compile.compiled && result.compile.pdfDocument ? (
+                  <button
+                    type="button"
+                    className="link-btn"
+                    onClick={() => downloadTailoredPdf(applicationId, result.compile.pdfDocument!.id, `${TAILOR_LABELS[kind]}.pdf`)}
+                  >
+                    ⬇️ PDF{result.compile.lengthGate?.checked && result.compile.lengthGate.valid === false ? ' (lunghezza da rivedere)' : ''}
+                  </button>
+                ) : (
+                  <span className="tailor-error">{result.compile.error || 'Compilazione non riuscita'}</span>
+                )}
+                <button
+                  type="button"
+                  className="link-btn"
+                  disabled={diffLoading === key}
+                  onClick={() => onOpenDiff(applicationId, kind, company)}
+                >
+                  {diffLoading === key ? 'Carico…' : '📝 Vedi differenze'}
+                </button>
+              </>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }

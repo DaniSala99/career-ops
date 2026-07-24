@@ -102,25 +102,42 @@ error, check the terminal for the real port and update `AUTH_TRUSTED_ORIGINS` to
   the same analysis server-side, fire-and-forget — the manual button exists
   for applications tracked before that wiring existed, or a re-run after an
   ATS changes its form.
-- **"Genera CV su misura"** (Fase 6, same `TrackerPage.tsx` + `TailoredCvModal.tsx`)
-  — `POST`s `/tailor/:applicationId` and, on success, opens a page-level
-  modal (`.modal-overlay`, a fixed-position sibling to the swipe deck's own
-  `.reason-picker-overlay` pattern, but not scoped to `.card-stack` since the
-  Tracker has no equivalent bounded container) rendering the tailored CV as
-  markdown. Unlike apply-analysis, this is never triggered automatically —
-  it calls a premium-tier LLM every time, a real cost the user opts into per
-  application, not something that should happen silently on every like.
-  Errors (a JD too short, the guardrail rejecting fabricated content, or —
-  in this build environment — no real `ANTHROPIC_API_KEY`) show inline under
-  the button rather than failing silently.
-  **A real bug caught live, not a hypothetical:** the very first click
-  produced a 500 with no useful message. The cause: `apiFetch`'s POST always
-  sets `content-type: application/json`, but this call has no request body
-  at all — Fastify's JSON body parser rejects a truly empty body under that
-  content-type (`FST_ERR_CTP_EMPTY_JSON_BODY`), confirmed with a direct curl
-  repro before touching any code. Fixed in `lib/api.ts` itself (not just this
-  call site): any POST/PUT/PATCH with no explicit `body` now defaults to
-  `'{}'`, so the same bug can't resurface at some other future no-body call.
+- **"Tailor CV" / "Tailor Cover letter"** (Fase 6, rewritten — `server/DECISIONS.md` D8):
+  the system never authors a CV or cover letter from scratch. A **"Documenti" section
+  in `SettingsPage.tsx`** lets the user upload their own already-written `.tex` CV
+  (single file) and cover-letter bundle (`main.tex`+`info.tex`+`body.tex`, three file
+  inputs) — validated server-side (`POST /tailor/cv/upload`, `POST
+  /tailor/cover-letter/upload`) and stored as the user's canonical documents. From
+  the Tracker, each application card has two independent buttons
+  (`TailorActions` in `TrackerPage.tsx`) that `POST` `/tailor/:applicationId/cv` or
+  `/tailor/:applicationId/cover-letter` — these patch the uploaded file **in place**
+  (only the extracted prose slots, never preamble/layout, see `server/README.md`'s
+  `modules/tailor`), never generate one from nothing. Like the CV/cover-letter
+  generation this replaced, this is never triggered automatically — a real LLM cost
+  the user opts into per application. Each button tracks its own busy/error/result
+  state (keyed `"{applicationId}:{kind}"`) so a failure on one document kind never
+  disables the other; on a successful compile the button becomes a download link
+  (`downloadTailoredPdf` in `queries.ts` — an authenticated `fetch` + object-URL
+  trick, not a bare `<a href>`, since the session cookie lives on the API's origin
+  and a cross-origin anchor click can't be trusted to carry it); on a failed compile
+  (no LaTeX engine, e.g.) the error shows inline instead of silently doing nothing.
+  Uploads use raw `fetch`+`FormData` (`uploadFormData` in `queries.ts`), not
+  `apiFetch` — that helper always sets `content-type: application/json`, which would
+  break a multipart request (the browser must set its own boundary header).
+- **"📝 Vedi differenze"** (`components/DiffModal.tsx`, same-day continuation) — appears next
+  to each tailor result once one exists, opening a before/after view of the canonical document
+  the user uploaded vs. what this application's tailoring actually changed. A raw line diff
+  (`diffLines` from the `diff`/jsdiff package), not a field-by-field one — re-parsing `.tex`
+  structure client-side would duplicate `lib/latex-content.mjs`/`lib/letter-content.mjs`'s logic
+  instead of reusing it, and a line diff is already readable for a CV's bullet list or a cover
+  letter's `info.tex`/`body.tex`. For the CV, the tailored text is already in memory from the
+  tailor response itself (`document.content`); the canonical text is fetched on demand
+  (`GET /tailor/cv/canonical`). For the cover letter, both the canonical and the tailored
+  `info.tex`/`body.tex` are fetched on demand (`GET /tailor/cover-letter/canonical` for the
+  canonical, the existing bundle-file route for the tailored one) since the tailor response
+  itself only returns a `fileUrl` pointer, not inline content. Added/removed/unchanged lines get
+  distinct background colors (`--like`/`--nope` at low opacity, reusing the swipe deck's own
+  color vocabulary rather than inventing a third green/red pair).
 - **Score detail (tap-to-flip)** (`SwipeCard.tsx`) — tapping the card (framer-motion's
   own `onTap` gesture, not `onClick` — it coexists with `drag` on the same element
   instead of firing on every drag release) flips it to show the full evaluation
@@ -170,14 +187,29 @@ error, check the terminal for the real port and update `AUTH_TRUSTED_ORIGINS` to
   non-replaced *inline* element — every bar rendered as an empty gray track with
   no colored fill at all, regardless of its `width: X%` inline style, until
   `display: block` was added.
-- **Settings** (`src/pages/SettingsPage.tsx`, Fase 4) — two sections: user
+- **Settings** (`src/pages/SettingsPage.tsx`, Fase 4, extended in Fase 6/7) — four sections: user
   preferences (timezone, digest hour, digest on/off, LLM spend tier — `GET`/
   `PATCH /me`, `server/README.md`'s `modules/settings`, which reactively
-  re-registers the user's BullMQ scheduler on save) and search-profile management
-  (create/edit/delete, with an add/remove chip editor —
-  `src/components/TagListEditor.tsx` — for titles/locations/blacklist/
-  deal-breakers). This is also where the feedback banner's "Vai alle
-  Impostazioni" shortcut lands for reasons with no auto-applicable action.
+  re-registers the user's BullMQ scheduler on save); **Documenti** (Fase 6, D8 — upload your own
+  canonical `.tex` CV / cover-letter bundle, see above); **Profilo candidatura** (Fase 7, D9 — the
+  form-filling data `modules/apply` uses: phone/LinkedIn/GitHub/portfolio/location/work
+  authorization/notice period, plus a "risposte standard" list of pattern→answer pairs for
+  recurring open questions like "Why {Company}?" — every field here is typed by the user, never
+  generated, same rule as the document-tailoring guardrail applied to form answers instead of
+  document content); and search-profile management (create/edit/delete, with an add/remove chip
+  editor — `src/components/TagListEditor.tsx` — for titles/locations/blacklist/deal-breakers).
+  This is also where the feedback banner's "Vai alle Impostazioni" shortcut lands for reasons with
+  no auto-applicable action.
+- **"📋 Prepara candidatura (anteprima)"** (`TrackerPage.tsx`, Fase 7, D9) — shown only on a card
+  whose `applyAnalysis.mode === 'auto'` (Fase 5's classifier verdict, already in the existing
+  `GET /applications` LEFT JOIN, no extra fetch needed). `POST`s `/apply/:applicationId/prepare`,
+  which opens the REAL application form with a real Playwright session and fills in only known
+  values — then opens `components/ApplyPreviewModal.tsx`: a full-page screenshot of the filled
+  form plus a field-by-field table (label → filled value, or the specific reason a field was left
+  for manual completion). The modal has **no submit/confirm action anywhere** — a prominent banner
+  states plainly that nothing was sent, with a link to the real form for the user to finish and
+  submit themselves. The screenshot loads via an authenticated blob fetch
+  (`fetchApplyScreenshotUrl` in `queries.ts`), same object-URL pattern as `downloadTailoredPdf`.
 
 ## Verified
 
@@ -276,19 +308,75 @@ applications at several statuses) rather than placeholders:
   `apiFetch` empty-body bug (see above), the badge count went from 2 to 3
   after the wait — confirmed via `$$eval` counting `.apply-mode-badge`
   elements before and after, not just visually.
-- **Tailored CV generation** — clicking "Genera CV su misura" against a real
-  application (job description real, 7954 chars, from the actual scan data)
-  correctly surfaced an inline error after reaching the same Anthropic API
-  boundary `modules/evaluate` already reaches (`401 invalid x-api-key`, no
-  real key in this build environment) — the UI showed "tailoring failed"
-  under the right card, other cards unaffected, confirmed via screenshot.
-  Full successful-generation content was not observable here for the same
-  reason evaluate's real report content never has been (no real API key),
-  but the request/response wiring, error-state rendering, and the
-  `TailoredCvModal` component itself were all exercised.
+## Verified (Fase 6, rewritten — upload + tailor-in-place, `server/DECISIONS.md` D8)
+
+The earlier "Tailored CV generation"/"Fase 6 render orchestration" verification notes that used
+to live here described a from-scratch generation approach that was built, then removed the same
+day before ever being committed — the user was explicit that the system must never author a CV
+or cover letter from zero. See `server/DECISIONS.md`'s D6 (superseded) and D8 for the full story.
+
+- **The Settings "Documenti" upload section renders correctly** — a real browser session opened
+  Impostazioni and confirmed the CV file input, the three cover-letter file inputs
+  (main.tex/info.tex/body.tex), and their upload buttons all render with no console errors.
+  **Not verified with the automated browser:** actual file *selection* — the browser-automation
+  tool available in this environment has no native file-picker support, so the multipart upload
+  itself was verified via real `curl` requests against the live server instead (see
+  `server/README.md`'s `modules/tailor` section — a real `.tex` upload correctly detected its
+  layout family and slot count, a real 3-file bundle upload correctly produced the right manifest).
+- **Tracker's "Tailor CV" / "Tailor Cover letter" buttons work independently** — with a real
+  canonical CV and cover-letter bundle already uploaded (via `curl`, same reason as above), a real
+  browser session opened the Tracker and clicked both buttons on the same card: each reached the
+  real backend, which reached the real Anthropic API and got the expected `401 invalid x-api-key`
+  (this build environment has no real key) — the UI showed "tailoring failed" under the *specific*
+  button that failed, the other button's state was unaffected, confirmed via `get_page_text` and a
+  zero-error console check both times.
+- **The LLM-free mechanics downstream (slot/manifest extraction, patch application, the CV's
+  ±5-character budget check, the cover letter's candidate-constant/per-application field split, the
+  fabrication guardrail, and a real compile attempt) were verified separately against real `.tex`
+  fixtures**, bypassing the Anthropic boundary this environment can't cross — see `server/README.md`
+  for that verification's detail, including the guardrail correctly catching a fabricated skill
+  injected on purpose, and both compile attempts failing honestly (no tectonic/pdflatex installed
+  here) rather than reporting a fake success.
+- **"Vedi differenze" diff view** (`DiffModal.tsx`, same-day continuation) — with a real canonical
+  CV and cover-letter bundle uploaded, `window.fetch` monkey-patched for just the tailor POST calls
+  (the same trick as above, since a real tailored document needs a live `ANTHROPIC_API_KEY`) to
+  return synthetic-but-realistic tailored content, clicking "Vedi differenze" correctly fetched the
+  REAL canonical content from the live server (`GET /tailor/cv/canonical` /
+  `GET /tailor/cover-letter/canonical`, never mocked) and rendered a line diff against it — verified
+  by counting `.diff-added`/`.diff-removed`/`.diff-unchanged` elements in the DOM (2/2/3) against
+  the exact changes injected into the fixture, for both the CV (a reworded bullet + an added skill)
+  and the cover letter (info.tex's per-application fields + a rewritten body), zero console errors
+  in either case.
+
+## Verified (Fase 7 — one-click apply, "prepare + preview only", `server/DECISIONS.md` D9)
+
+- **Real settings data round-trips correctly** — a real `PATCH /me/applicant-profile` (phone,
+  LinkedIn, GitHub, location, a "why anthropic" standing answer) followed by opening Impostazioni
+  in a real browser session showed every value correctly populated in its input, confirmed by
+  reading each input's live `.value` in the DOM, not just the page text.
+- **The "📋 Prepara candidatura" button only appears where it should** — only the Tracker card
+  whose `applyAnalysis.mode` was `'auto'` showed the button; a card with no analysis yet or a
+  different verdict did not, confirmed by reading the rendered card text for both cases.
+- **A real click drove a real Playwright session against a live, real, production job posting**
+  (`job-boards.greenhouse.io/anthropic/jobs/5101378008` — its classification was manually forced to
+  `'auto'` for this test, since none of the 3 real cases already classified by Fase 5 are `'auto'`)
+  — the review modal opened with the mandatory "nothing was sent" banner, a link to the real form,
+  a full-page screenshot (confirmed as a real, fully-loaded image via `naturalWidth`/`naturalHeight`
+  — 1280×5449px, not a broken `<img>`), and a 28-row field table matching the server's real report
+  exactly: 6 fields correctly filled (first/last name, email, phone, LinkedIn, and — notably — the
+  real "Why Anthropic?" open question matched against the stored "why anthropic" standing answer),
+  22 correctly left blank with a specific reason each (every custom dropdown, the hidden reCAPTCHA
+  token field, a file-attach field with no compiled PDF yet, and fields recognized as portfolio/work-
+  authorization but left blank because those profile fields weren't set) — zero console errors.
 
 ## What's not here yet (honest gaps, not silent ones)
 
+- **No submit action anywhere in Fase 7, by deliberate choice** (D9) — `ApplyPreviewModal.tsx` has
+  no confirm/send button; the user always finishes on the real site themselves.
+- **"Prepara candidatura" tested live against only one ATS vendor** (Greenhouse) — Lever/Workday/
+  others have no real `mode: 'auto'` case available in this environment to test against yet.
+- **No retry or guided correction for a skipped field** — the review table just states why a
+  field was left blank; there's no in-app way to fix it before going to the real site.
 - **"Save for later" doesn't resurface** — the roadmap describes a "riproposta dopo N
   giorni con liveness ri-verificata"; today a `save` swipe is recorded identically to
   any other decision and never comes back into the deck. No backend support for that
@@ -307,11 +395,13 @@ applications at several statuses) rather than placeholders:
   version from the roadmap's own example ("hai scartato 5 offerte on-site: escludo
   on-site?") — a reason→field suggestion the user applies explicitly, not an
   automatic weight adjustment.
-- **`TailoredCvModal` has no diff-against-canonical view** — the roadmap calls for
-  seeing exactly what changed before trusting a tailored document; today it's just
-  the final markdown, read-only.
-- **No LaTeX/HTML/PDF render of a tailored CV, no cover letter generation** — Fase
-  6 so far produces only the tailored canonical markdown (see server/README.md's
-  `modules/tailor`); the existing CLI renderers (`generate-latex.mjs`,
-  `build-cv-html.mjs`, `generate-pdf.mjs`, `generate-cover-letter.mjs`) aren't
-  orchestrated from the backend yet.
+- **HTML upload not supported, only LaTeX** — deliberate scope decision (`server/DECISIONS.md`
+  D8): the CLI never had a "bring your own template" mode for HTML, only for LaTeX, so
+  there's no slot-extraction mechanism to reuse for an arbitrary HTML CV/cover letter yet.
+- **No automatic retry when the CV's ±5-character patch budget is exceeded** — the request
+  just fails with the violating slots listed; the user has to re-trigger tailoring, there's
+  no "shorten this and try again" loop yet.
+- **File-upload interaction untested with an automated browser** — the browser-automation
+  tool available in this environment can't drive a native file picker, so only the visual
+  rendering of the upload fields was verified that way; the actual multipart upload was
+  verified via real `curl` requests instead (see `server/README.md`).

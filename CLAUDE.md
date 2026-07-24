@@ -73,11 +73,46 @@ made (D1-D5+).
    bugs: a stale server process from before the continuation briefly masked the swipe-trigger test
    (a reminder to check `ps`/`lsof`, not just a restart log, before trusting a fix is live), and the
    frontend's `apiFetch` wrapper always set `content-type: application/json` even on a bodyless POST,
-   which Fastify rejects — fixed in the wrapper itself. Not yet done in Fase 6: LaTeX/HTML/PDF
-   rendering of the tailored markdown, cover letters, or a diff-against-canonical view. See
-   `ROADMAP-APP-V2.md` for the consolidated, up-to-date state/decisions/open-doubts audit and the
-   reordered next-steps plan — check it (and both READMEs) fresh each session rather than trusting
-   this note, since those are the one place this can't silently drift.
+   which Fastify rejects — fixed in the wrapper itself. Not yet done in Fase 6 at that point:
+   LaTeX/HTML/PDF rendering of the tailored markdown, cover letters, or a diff-against-canonical
+   view. **A later session built a render pipeline for that markdown-based approach, then the user
+   overturned the whole premise in the same session**: the system must never author a CV or cover
+   letter from scratch, full stop. Everything built on the "tailor a markdown canonical via LLM"
+   idea (`run-tailor.mjs`, `run-render.mjs`, `canonical-schema.mjs`, plus an unfinished
+   from-scratch cover-letter wizard) was deleted before any of it was ever committed. Fase 6 was
+   rebuilt from zero on the opposite premise (D8 in `server/DECISIONS.md`, superseding the deleted
+   D6): the user uploads their OWN already-written `.tex` CV (single file) and cover-letter bundle
+   (`main.tex`+`info.tex`+`body.tex`), and every application tailors it **in place** — patching
+   only the extracted prose slots, never touching preamble or layout — by reusing, unchanged, the
+   exact mechanism the CLI already validated for `modes/latex-tex.md`/`modes/cover-letter-tex.md`
+   (`lib/latex-content.mjs`, `lib/letter-content.mjs`). Verified the same way as everything else
+   here: the LLM-free half (upload, family/manifest detection, the CV's ±5-character patch budget,
+   the cover letter's candidate-constant vs. per-application field split, the fabrication
+   guardrail, `applyPatches`/`applyLetterPatches`) end-to-end with real `.tex` fixtures, including
+   an honest compile failure (no tectonic/pdflatex in this environment); the LLM half via real HTTP
+   up to the same Anthropic 401 boundary every module here reaches. `swipe-web/` grew a "Documenti"
+   upload section (Settings) and two independent "Tailor CV"/"Tailor Cover letter" buttons per
+   Tracker card, plus (same day) a diff-against-canonical view (`GET /cv/canonical`/
+   `GET /cover-letter/canonical` + `DiffModal.tsx`, jsdiff's `diffLines`). Still open in Fase 6:
+   HTML upload (LaTeX-only for now, a deliberate scope call since the CLI itself never had an HTML
+   equivalent to reuse) and an automatic retry when the CV's character budget is exceeded.
+   **Fase 7 (one-click apply) started the same day, scope deliberately reduced** (D9): before
+   writing any code, the risk was flagged explicitly (this phase touches real third-party
+   websites, a qualitatively different risk than document tailoring) and the user chose
+   "compile + preview, never submit" — `modules/apply` fills a REAL application form (Playwright,
+   only for jobs Fase 5 classified `'auto'`) with only values the user explicitly provided
+   (`modules/applicant-profile`, never LLM-written) or already-compiled CV/cover-letter PDFs, then
+   screenshots it for review. No submit/confirm route exists anywhere in the module — the user
+   always finishes on the real site themselves. Never guesses a select/radio/checkbox value.
+   Verified live against a real, current Anthropic posting on Greenhouse (its classification was
+   manually forced to `'auto'` for the test, since none of the 3 real cases Fase 5 has classified
+   so far are `'auto'`): 28 real fields detected, 6 correctly filled (name/email from the account,
+   phone/LinkedIn from the profile, and a stored standing answer correctly matched to the page's
+   real "Why Anthropic?" open question), 22 correctly left blank each with a specific reason —
+   including every custom dropdown and the page's hidden reCAPTCHA token field, neither ever
+   touched. See `ROADMAP-APP-V2.md` for the consolidated, up-to-date state/decisions/open-doubts
+   audit and the reordered next-steps plan — check it (and both READMEs) fresh each session rather
+   than trusting this note, since those are the one place this can't silently drift.
 
 Note: this section lives in `CLAUDE.md` (not `modes/_custom.md`) specifically so it travels with
 `git clone`/Codespaces — `modes/_custom.md` is gitignored (local-machine-only by design, see its

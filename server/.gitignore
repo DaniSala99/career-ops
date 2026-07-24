@@ -2,3 +2,7 @@
 # (seed-dev-user.mjs prints `curl -c dev-session.txt ...`, a cookie jar for
 # manual session testing, never meant to be committed).
 *-session.txt
+
+# Local-disk document storage (Fase 6, D7 in DECISIONS.md) — rendered PDFs
+# and other per-user artifacts, meaningless on another machine.
+storage/

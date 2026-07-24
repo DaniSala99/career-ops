@@ -1,0 +1,264 @@
+import { randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { readFile } from 'fs/promises';
+import { resolve, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { config } from '../../config.mjs';
+import { getApplication } from '../applications/repo.mjs';
+import { getJobById } from '../scan/jobs-repo.mjs';
+import { callModel } from '../evaluate/anthropic-client.mjs';
+import { estimateCostUsd } from '../evaluate/pricing.mjs';
+import { extractJdSkills, classifySkillGaps } from '../../../../jd-skill-gap.mjs';
+import { buildLetterManifest, applyLetterPatches } from '../../../../lib/letter-content.mjs';
+import { compileLatexFile } from '../../../../generate-latex.mjs';
+import { checkNoFabrication } from './guardrail.mjs';
+import { buildCoverLetterPatchPrompt } from './latex-cover-letter-prompt.mjs';
+import {
+  createDocument, getCanonicalDocument, CanonicalDocumentNotFoundError,
+} from './documents-repo.mjs';
+import {
+  saveDirectoryFiles, readDirectoryFile, copyDirectoryFiles, resolveStoragePath, saveFile,
+} from '../../lib/file-storage.mjs';
+import { ApplicationNotFoundError, InsufficientJdError } from './errors.mjs';
+
+const execFileAsync = promisify(execFile);
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
+const MIN_JD_LENGTH = 200;
+const REQUIRED_FILES = ['main.tex', 'info.tex', 'body.tex'];
+
+export class MissingBundleFilesError extends Error {
+  constructor(missing) {
+    super(`cover-letter bundle must include ${REQUIRED_FILES.join(', ')} — missing: ${missing.join(', ')}`);
+    this.name = 'MissingBundleFilesError';
+  }
+}
+
+export class StructuringError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'StructuringError';
+  }
+}
+
+export class CandidateConstantPatchError extends Error {
+  constructor(ids) {
+    super(`model proposed patches to candidate-constant field(s) (${ids.join(', ')}) — those stay fixed across applications unless the user explicitly asks; rejected`);
+    this.name = 'CandidateConstantPatchError';
+  }
+}
+
+export class FabricationGuardrailError extends Error {
+  constructor(violations) {
+    super(`tailored cover letter introduced skill(s) not present in the canonical CV or JD-gap-classified as missing: ${violations.join(', ')} — rejected, not saved`);
+    this.name = 'FabricationGuardrailError';
+    this.violations = violations;
+  }
+}
+
+export class RenderEngineError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'RenderEngineError';
+  }
+}
+
+/**
+ * Stores the user's own main.tex + info.tex + body.tex (+ any sibling asset,
+ * e.g. sig.png) as their canonical cover-letter bundle (applicationId=null).
+ * Unlike the CV (a single .tex, stored directly in documents.content), this
+ * is a multi-file bundle — stored as real files under
+ * server/storage/<userId>/canonical/cover-letter/<docId>/ (file-storage.mjs),
+ * with documents.fileUrl pointing at that directory (see server/DECISIONS.md).
+ *
+ * @param {Array<{name: string, buffer: Buffer}>} files
+ */
+export async function uploadCanonicalCoverLetter(userId, files) {
+  const names = files.map((f) => f.name);
+  const missing = REQUIRED_FILES.filter((n) => !names.includes(n));
+  if (missing.length > 0) throw new MissingBundleFilesError(missing);
+
+  const docId = randomUUID();
+  const relDir = `${userId}/canonical/cover-letter/${docId}`;
+  await saveDirectoryFiles(relDir, files);
+
+  const document = await createDocument(userId, {
+    id: docId,
+    kind: 'cover_letter',
+    format: 'latex',
+    fileUrl: relDir,
+  });
+  return { ...document, files: names };
+}
+
+/**
+ * Tailors the user's canonical cover-letter bundle in place for one
+ * application: info.tex's per-application fields get patched freely (no
+ * character budget — a company name is a different length every time by
+ * design), body.tex is fully rewritten, main.tex and any other sibling asset
+ * are copied unchanged. Same D-series philosophy as the CV path: never
+ * fabricate, guardrail-checked against the canonical CV's own content when
+ * one exists.
+ */
+export async function tailorCoverLetterForApplication(userId, applicationId) {
+  const application = await getApplication(userId, applicationId);
+  if (!application) throw new ApplicationNotFoundError(applicationId);
+
+  const job = await getJobById(application.jobId);
+  if (!job) throw new ApplicationNotFoundError(applicationId);
+
+  const jdText = (job.descriptionRaw ?? '').trim();
+  if (jdText.length < MIN_JD_LENGTH) {
+    throw new InsufficientJdError(job.id, jdText.length);
+  }
+
+  const canonical = await getCanonicalDocument(userId, 'cover_letter');
+  const infoTex = await readDirectoryFile(canonical.fileUrl, 'info.tex');
+  const bodyTex = await readDirectoryFile(canonical.fileUrl, 'body.tex');
+  const manifest = buildLetterManifest('info.tex', 'body.tex', infoTex.toString('utf-8'), bodyTex.toString('utf-8'));
+
+  const perApplicationSlots = manifest.slots.filter((s) => s.kind === 'per-application');
+  const bodySlot = manifest.slots.find((s) => s.id === 'body');
+
+  // Guardrail source: the canonical CV, when one has been uploaded — the
+  // same cross-check modes/cover-letter-tex.md itself recommends ("if cv.md
+  // exists, cross-check claims against it"). A user might have a cover
+  // letter without a CV uploaded yet; degrade gracefully rather than block.
+  let skillGaps = { gap: [] };
+  try {
+    const canonicalCv = await getCanonicalDocument(userId, 'cv');
+    const jdSkills = extractJdSkills(jdText);
+    skillGaps = classifySkillGaps(jdSkills, canonicalCv.content);
+  } catch (err) {
+    if (!(err instanceof CanonicalDocumentNotFoundError)) throw err;
+  }
+
+  const { systemPrompt, userMessage } = buildCoverLetterPatchPrompt({
+    perApplicationSlots,
+    bodyText: bodySlot.text,
+    jdText,
+    company: job.company,
+    role: job.title,
+  });
+
+  const model = config.llm.premiumModel;
+  const result = await callModel({ model, systemPrompt, userMessage, tier: 'premium' });
+
+  const patches = parsePatches(result.text);
+  const slotIds = new Set(manifest.slots.map((s) => s.id));
+  const unknown = patches.filter((p) => !slotIds.has(p.id));
+  if (unknown.length > 0) {
+    throw new StructuringError(`model proposed patches for unknown field ids: ${unknown.map((p) => p.id).join(', ')}`);
+  }
+  const constantIds = manifest.slots.filter((s) => s.kind === 'candidate-constant').map((s) => s.id);
+  const touchedConstants = patches.filter((p) => constantIds.includes(p.id));
+  if (touchedConstants.length > 0) {
+    throw new CandidateConstantPatchError(touchedConstants.map((p) => p.id));
+  }
+
+  const bodyPatch = patches.find((p) => p.id === 'body');
+  const guardrailText = [bodyPatch?.text, ...patches.filter((p) => p.id !== 'body').map((p) => p.text)].filter(Boolean).join('\n');
+  const guardrail = checkNoFabrication(guardrailText, skillGaps.gap);
+  if (!guardrail.ok) {
+    throw new FabricationGuardrailError(guardrail.violations);
+  }
+
+  const { infoTex: newInfoTex, bodyTex: newBodyTex } = applyLetterPatches(
+    infoTex.toString('utf-8'), bodyTex.toString('utf-8'), patches, manifest.slots,
+  );
+
+  const outDocId = randomUUID();
+  const outRelDir = `${userId}/${applicationId}/cover-letter/${outDocId}`;
+  await copyDirectoryFiles(canonical.fileUrl, outRelDir, ['info.tex', 'body.tex']);
+  await saveDirectoryFiles(outRelDir, [
+    { name: 'info.tex', buffer: Buffer.from(newInfoTex, 'utf-8') },
+    { name: 'body.tex', buffer: Buffer.from(newBodyTex, 'utf-8') },
+  ]);
+
+  const document = await createDocument(userId, {
+    id: outDocId,
+    applicationId,
+    kind: 'cover_letter',
+    format: 'latex',
+    fileUrl: outRelDir,
+  });
+
+  const compile = await compileBundleAndStore(userId, applicationId, outRelDir);
+
+  return {
+    document,
+    infoFieldsPatched: patches.filter((p) => p.id !== 'body').length,
+    bodyPatched: Boolean(bodyPatch),
+    model,
+    costUsd: estimateCostUsd(model, result.usage),
+    compile,
+  };
+}
+
+function parsePatches(text) {
+  const cleaned = text.trim().replace(/^```(?:json)?\n?/i, '').replace(/```\s*$/, '').trim();
+  let parsed;
+  try {
+    parsed = JSON.parse(cleaned);
+  } catch (err) {
+    throw new StructuringError(`model did not return valid JSON: ${err.message}`);
+  }
+  if (!Array.isArray(parsed) || !parsed.every((p) => p && typeof p.id === 'string' && typeof p.text === 'string')) {
+    throw new StructuringError('model output must be a JSON array of {id, text} objects');
+  }
+  return parsed;
+}
+
+/**
+ * Compiles the tailored bundle's main.tex in place (the bundle already lives
+ * in real storage — no temp-dir round trip needed, unlike run-cv-tailor.mjs's
+ * single-file case) and, on success, runs the length gate
+ * (check-letter-length.mjs, invoked as a subprocess — it isn't import-guarded
+ * like generate-latex.mjs/generate-pdf.mjs are). A missing LaTeX engine or
+ * missing pdfinfo (the length gate's own optional dependency) are both real,
+ * expected conditions, reported honestly rather than blocking.
+ */
+async function compileBundleAndStore(userId, applicationId, relDir) {
+  const absDir = resolveStoragePath(relDir);
+  const mainTexPath = join(absDir, 'main.tex');
+  const mainTexContent = await readFile(mainTexPath, 'utf-8');
+  const pdfPath = join(absDir, 'cover-letter.pdf');
+
+  const report = await compileLatexFile(mainTexPath, mainTexContent, pdfPath, true);
+  if (!report.compiled) {
+    return { compiled: false, error: report.compileError || (report.issues || []).join('; ') || 'unknown error' };
+  }
+
+  const pdfBuffer = await readFile(pdfPath);
+  const pdfDocId = randomUUID();
+  const storageRelPath = `${userId}/${applicationId}/${pdfDocId}.pdf`;
+  await saveFile(storageRelPath, pdfBuffer);
+  const pdfDocument = await createDocument(userId, {
+    id: pdfDocId,
+    applicationId,
+    kind: 'cover_letter',
+    format: 'pdf',
+    fileUrl: storageRelPath,
+  });
+
+  const lengthGate = await runLengthGate(pdfPath);
+  return { compiled: true, pdfDocument, pageCount: report.pdf?.pageCount, lengthGate };
+}
+
+async function runLengthGate(pdfPath) {
+  const scriptPath = resolve(REPO_ROOT, 'check-letter-length.mjs');
+  try {
+    const { stdout } = await execFileAsync(process.execPath, [scriptPath, pdfPath], { timeout: 30_000 });
+    return JSON.parse(stdout);
+  } catch (err) {
+    // The script exits non-zero when the letter fails the length convention
+    // (still prints valid JSON on stdout) — Node attaches stdout to the
+    // rejection in that case, so recover the real result instead of treating
+    // every non-zero exit as an unreadable failure.
+    if (err.stdout) {
+      try { return JSON.parse(err.stdout); } catch { /* fall through */ }
+    }
+    return { checked: false, reason: `length gate failed to run: ${err.message}` };
+  }
+}

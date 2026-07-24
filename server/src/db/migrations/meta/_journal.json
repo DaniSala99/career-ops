@@ -22,6 +22,20 @@
       "when": 1784622049785,
       "tag": "0002_robust_midnight",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1784758248988,
+      "tag": "0003_black_absorbing_man",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1784903807625,
+      "tag": "0004_lush_epoch",
+      "breakpoints": true
     }
   ]
 }

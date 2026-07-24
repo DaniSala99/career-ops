@@ -26,12 +26,27 @@ al flusso swipe**: un swipe destra/su attiva l'analisi in background (fire-and-f
 tracker la mostra senza round-trip aggiuntivi — vedi le sezioni sotto per il dettaglio e i due bug
 reali corretti in questa sessione (un JOIN "tutto null" da collassare a `null`, e un vecchio
 processo server rimasto attivo da una sessione precedente che ha mascherato il primo giro di test).
-**Fase 6** (tailoring documenti) è **iniziata**: `modules/tailor` produce un CV in markdown
-tailorizzato per una singola application, riusando `jd-skill-gap.mjs` per classificare gli skill
-gap ed **enforcing automaticamente** la regola "mai fabbricare" di AGENTS.md con un controllo
-post-generazione (mai solo una richiesta nel prompt) — vedi sotto per il dettaglio, i limiti onesti
-(solo markdown, nessun render LaTeX/HTML/PDF ancora, nessuna cover letter) e un bug reale trovato
-e corretto lato frontend (`apiFetch`, POST senza body con content-type JSON → 500 lato Fastify).
+**Fase 6** (tailoring documenti) è **rifatta da capo nella stessa giornata**: una prima versione
+generava CV/cover letter da zero via LLM a partire da un canonico in markdown — l'utente ha
+chiarito che il sistema non deve **mai** farlo, e quella versione è stata rimossa prima di essere
+committata. La versione attuale (D8 in `DECISIONS.md`) fa esattamente quello che la CLI già fa in
+`modes/latex-tex.md`/`modes/cover-letter-tex.md`: l'utente carica il proprio `.tex` (CV singolo
+file, cover letter bundle a 3 file `main.tex`+`info.tex`+`body.tex`), e ogni application lo
+tailorizza **in place** patchando solo la prosa estratta, mai preambolo/struttura — riusando
+`lib/latex-content.mjs`/`lib/letter-content.mjs` invariati, inclusa una vista diff prima/dopo
+(`GET /cv/canonical`/`GET /cover-letter/canonical` + `swipe-web/`'s `DiffModal.tsx`). Vedi sotto
+per il dettaglio completo.
+
+**Fase 7** (one-click apply) è **iniziata, scope deliberatamente ridotto** (D9 in `DECISIONS.md`,
+deciso esplicitamente con l'utente): `modules/apply` compila un modulo di candidatura **reale**
+(Playwright, solo per job classificati `auto` dalla Fase 5) con i soli valori noti dal profilo
+candidatura dell'utente (`modules/applicant-profile`, mai scritti da un LLM) o dai PDF già
+compilati in Fase 6, produce uno screenshot per la revisione, **e si ferma lì — nessun invio
+automatico esiste in questo modulo**. Verificato dal vivo contro una vera offerta Anthropic su
+Greenhouse (classificazione forzata ad `auto` per il test): 28 campi reali rilevati, 6 compilati
+correttamente inclusa una risposta standard abbinata a una vera domanda aperta, 22 lasciati vuoti
+con una ragione specifica ciascuno — mai un menu a tendina toccato, mai il token reCAPTCHA
+avvicinato. Vedi sotto per il dettaglio completo.
 
 **Testato end-to-end su infrastruttura Docker reale** (Postgres 17 + Redis 7, non mock): `/health`
 verde, migration applicate, uno scan reale su 100 aziende ha scritto **5282 offerte** in Postgres,
@@ -129,7 +144,9 @@ server/
         ├── settings/     preferenze utente (Fase 4 Settings) + scheduler reattivo — vedi sotto
         ├── analytics/    rollup funnel/spesa per l'utente (Fase 4 Analytics) — vedi sotto
         ├── apply-analysis/  classificatore auto/assistito/manuale (Fase 5) — vedi sotto
-        └── tailor/       tailoring CV in markdown (Fase 6, iniziata) — vedi sotto
+        ├── tailor/       upload + tailoring .tex in place, mai da zero (Fase 6, D8) — vedi sotto
+        ├── applicant-profile/  dati form-filling mai scritti da un LLM (Fase 7) — vedi sotto
+        └── apply/        one-click apply, solo compilazione + anteprima (Fase 7, D9) — vedi sotto
 ```
 
 ## Moduli collegati
@@ -795,69 +812,225 @@ sempre `ps aux`/`lsof -i :PORT` prima di fidarsi che un riavvio abbia avuto effe
   sicurezza, ma significa un'ispezione Playwright anche per provider che potrebbero avere
   un'euristica altrettanto affidabile — non ancora scoperta/documentata).
 
-### `modules/tailor` — Fase 6 (tailoring documenti, iniziata)
+### `modules/tailor` — Fase 6, rifatta: upload + tailoring in place (mai da zero)
 
-Per ogni application tracciata, produce un **CV canonico tailorizzato in markdown** (roadmap Fase
-6: "un canonico, tre render" — questo modulo produce solo il canonico tailorizzato; i render
-LaTeX/HTML/PDF restano un passo separato, non ancora costruito, vedi limiti sotto).
+**Il sistema non genera mai un CV o una cover letter da zero** (D8 in `DECISIONS.md` — una prima
+versione che generava tutto via LLM da un CV canonico in markdown è stata costruita e poi rimossa
+nella stessa sessione, prima di essere mai committata, su richiesta esplicita e non negoziabile
+dell'utente). L'utente carica **il proprio file `.tex` già scritto** una volta come documento
+canonico; ogni application lo tailorizza **in place**, patchando solo le sezioni di prosa estratte
+— mai preambolo, macro, o struttura. Riusa **esattamente** la meccanica che la CLI usa già per
+`modes/latex-tex.md`/`modes/cover-letter-tex.md` (`lib/latex-content.mjs`,
+`lib/letter-content.mjs`), non una reinvenzione — vedi D8 per il perché (anche del perché solo
+LaTeX, non HTML, e perché la cover letter è un bundle a 3 file, non un file singolo).
 
-**Pipeline** (`run-tailor.mjs`): `getApplication` (scoping `(id, userId)`, invariato) →
-`getJobById` per la JD → `getCanonicalCv` (**riusato da `modules/evaluate` senza duplicarlo** —
-stesso documento canonico, stesso guard "nessun CV → 404") → **stesso guard "JD troppo corta (< 200
-caratteri) → 422"** di `modules/evaluate` (stesso `MIN_JD_LENGTH`, stessa motivazione: molti
-provider di scan restituiscono solo metadata) → `extractJdSkills`/`classifySkillGaps`
-(`jd-skill-gap.mjs`, riusate invariate, stesso pattern già in `modules/pipeline/prescore.mjs`) →
-prompt (`prompt.mjs`) → **sempre modello premium** (`callModel`, riusato da `modules/evaluate` —
-mai l'imbuto economy→premium della valutazione bulk, perché questo gira una volta per application
-che l'utente ha già scelto di seguire, non su ogni offerta scansionata: un profilo di costo
-fondamentalmente diverso) → **guardrail anti-fabbricazione** (vedi sotto) → salvataggio in
-`documents` (kind='cv', format='markdown', `applicationId` non nullo).
+#### CV (`run-cv-tailor.mjs`)
 
-**Il guardrail anti-fabbricazione (`guardrail.mjs`) è l'implementazione letterale della regola non
-negoziabile di AGENTS.md** ("Keywords get reformulated, never fabricated") e del test esplicito
-richiesto dal piano originale (Fase 6.4: *"un test automatico sul diff: nessuna skill nel CV
-tailorizzato che non sia nel canonico"*). Non si fida della sola istruzione nel prompt (una
-richiesta, non una garanzia): dopo la generazione, controlla — riusando `skillMentionedInText` di
-`jd-skill-gap.mjs`, invariata — se una qualsiasi skill classificata come `gap` (richiesta dalla JD,
-assente dal CV canonico) compare comunque nel testo generato dal modello. Se sì, il documento **non
-viene mai salvato**: l'endpoint torna `422` con l'elenco preciso delle skill in violazione
-(`FabricationGuardrailError`), mai un fallback silenzioso.
+**Upload** (`uploadCanonicalCv`): valida il layout con `detectFamily` (invariata, da
+`lib/latex-content.mjs`) — solo le stesse tre famiglie che la CLI supporta (`resumeSubheading`,
+`tabularx-itemize`, `luxsleekCV`); qualsiasi altro layout è rifiutato con lo stesso
+`UNSUPPORTED_HINT` della CLI, non accettato e gestito male più avanti. Salvato in `documents`
+(kind='cv', format='latex', `applicationId` nullo, `content` = il `.tex` grezzo).
+
+**Tailoring** (`tailorCvForApplication`): `getApplication`/`getJobById` (stesso guard "JD troppo
+corta (< 200 caratteri) → 422" di sempre) → carica il canonico → `extractSlots` (invariata) estrae
+i soli span di prosa modificabili (bullet `\resumeItem`, valori skill) → un prompt
+(`latex-cv-prompt.mjs`) chiede al modello premium un array JSON di patch **per slot**, mostrandogli
+la lunghezza originale di ciascuno → **budget di sicurezza grafica ±5 caratteri per slot**, stesso
+vincolo (e stessa tolleranza) di `patch-latex-content.mjs`: un patch fuori budget fa fallire la
+richiesta con `422` e il dettaglio degli slot in violazione, **nessun retry automatico e nessun
+bypass silenzioso** (a differenza della CLI interattiva, che può chiedere all'utente di riprovare —
+gap onesto, non bloccante) → **guardrail anti-fabbricazione** (`guardrail.mjs`, invariato) su tutti
+i testi patchati insieme, contro `skillGaps.gap` (`jd-skill-gap.mjs`, invariato) → `applyPatches`
+(invariata, span-replace + escape LaTeX automatico) → salvataggio (`documents`, kind='cv',
+format='latex', `applicationId` non nullo) → **compilazione** (`generate-latex.mjs`'s
+`compileLatexFile(..., compileOnly=true)` — è il template arbitrario dell'utente, non quello
+career-ops incorporato, quindi salta la validazione strutturale specifica di quel template, stessa
+distinzione del flag `--compile-only` della CLI) → se compilata, il PDF va su `lib/file-storage.mjs`
+e in `documents` (format='pdf').
 
 ```bash
-curl -b session.txt http://localhost:3000/tailor/<application-uuid>              # documenti già generati
-curl -b session.txt -X POST http://localhost:3000/tailor/<application-uuid>      # genera (o rigenera)
+curl -b session.txt -X POST http://localhost:3000/tailor/cv/upload -F "file=@resume.tex"
+curl -b session.txt -X POST http://localhost:3000/tailor/<applicationId>/cv
+# {"document": {...}, "patchedSlotCount": N, "model": "...", "costUsd": ..., "compile": {"compiled": bool, ...}}
 ```
 
-**Verificato end-to-end in questo ambiente:** il guardrail stesso è una funzione pura, testata
-direttamente senza bisogno di rete — un CV pulito passa (`ok: true`), un CV con una skill `gap`
-iniettata viene correttamente rifiutato (`ok: false, violations: ["Kubernetes"]`). La pipeline
-completa è verificata fino allo stesso confine Anthropic reale di `modules/evaluate`
-(`401 invalid x-api-key`, nessuna chiave reale in questo ambiente) usando una JD reale da 7954
-caratteri (Qonto, dalla scan reale): `getApplication` → `getJobById` → `getCanonicalCv` →
-skill-gap → prompt → chiamata Anthropic reale → `401`. Verificati anche tutti i percorsi di errore
-con i codici HTTP attesi: `422` su JD troppo corta, `404` su application inventata, `400` su un
-UUID malformato, `401` senza sessione.
+#### Cover letter (`run-cover-letter-tailor.mjs`)
 
-**Un'osservazione reale, non un difetto introdotto qui:** `extractJdSkills` (zero-LLM, per design
-conservativo — vedi il commento di `jd-skill-gap.mjs`) ha estratto **zero skill** dalla JD reale di
-Qonto usata per il test, perché quella JD è scritta in prosa continua senza elenchi puntati — lo
-stesso comportamento già accettato altrove in questo progetto (`modules/pipeline/prescore.mjs`
-tratta zero skill estratte come "passa comunque", non come un fallimento). Il prompt/guardrail
-gestiscono correttamente il caso degenere (nessuna skill → nessuna violazione possibile), ma è un
-limite reale dell'estrattore riusato, non specifico di questo modulo.
+**Upload** (`uploadCanonicalCoverLetter`): richiede i tre file a nome fisso `main.tex`/`info.tex`/
+`body.tex` (più eventuali asset fratelli, es. un'immagine di firma) — rifiuta con `422` se manca
+uno qualsiasi. Salvato **su disco** (non in `documents.content`, che non si presta bene a un bundle
+multi-file + asset binari eventuali): `lib/file-storage.mjs`'s nuovo `saveDirectoryFiles` scrive
+sotto `server/storage/<userId>/canonical/cover-letter/<docId>/`, e `documents.fileUrl` punta a
+quella directory (kind='cover_letter', format='latex', `content` nullo).
+
+**Tailoring** (`tailorCoverLetterForApplication`): legge `info.tex`/`body.tex` dal bundle canonico →
+`buildLetterManifest` (invariata, da `lib/letter-content.mjs`) classifica ogni campo di `info.tex`
+in `per-application` (recipient/company/city/state/zip/greeting — patchabili liberamente, **nessun
+budget di lunghezza**: un nome azienda è una lunghezza diversa ogni volta, per design) o
+`candidate-constant` (nome/email/telefono/tagline — **mai patchati**, un tentativo del modello di
+toccarli fa fallire la richiesta con `422`) → un prompt (`latex-cover-letter-prompt.mjs`) chiede il
+nuovo valore di ogni campo per-application più una **riscrittura completa del `body`** (struttura a
+5-7 paragrafi, mai un trattino come punteggiatura, testo LaTeX pronto — il modello stesso deve
+fare l'escape di `& % # _` se ne introduce, `body.tex` è `\input` diretto non un argomento di
+macro) → **guardrail anti-fabbricazione** sul `body` + campi patchati, verificato contro il CV
+canonico dell'utente **quando esiste** (degradamento onesto, non un blocco, se l'utente ha caricato
+solo la cover letter) → `applyLetterPatches` (invariata) → il bundle patchato va in una nuova
+directory per-application (`copyDirectoryFiles` copia `main.tex` e ogni asset fratello invariati,
+solo `info.tex`/`body.tex` sono sostituiti) → compilazione (`generate-latex.mjs` sul `main.tex` di
+quella directory) → se compilata, **length gate** (`check-letter-length.mjs`, invocato come
+subprocess — non ha la guardia `import.meta.url` che permetterebbe un import diretto): la regola
+della CLI, non negoziabile lì ("deve leggere come una pagina e mezza, non una, non tre"), qui è
+**riportata come informazione nella risposta**, non un blocco automatico — l'utente vede
+`pageCount`/`page2ToPage1Ratio`/`valid` e decide se rigenerare.
+
+```bash
+curl -b session.txt -X POST http://localhost:3000/tailor/cover-letter/upload \
+  -F "main=@main.tex" -F "info=@info.tex" -F "body=@body.tex"
+curl -b session.txt -X POST http://localhost:3000/tailor/<applicationId>/cover-letter
+# {"document": {...}, "infoFieldsPatched": N, "bodyPatched": true, "compile": {"compiled": bool, "lengthGate": {...}}}
+```
+
+#### Download
+
+`GET /:applicationId/documents/:documentId/file` serve un documento a file singolo (sempre
+`format='pdf'`, per CV o cover letter indifferentemente). Il bundle `.tex` di una cover letter
+tailorizzata (che vive in una directory, non un file) ha una route dedicata:
+`GET /:applicationId/documents/:documentId/bundle/:filename`.
+
+#### Vista diff prima/dopo
+
+`GET /cv/canonical` e `GET /cover-letter/canonical` restituiscono il contenuto testuale del
+documento canonico dell'utente (per la cover letter, sia `info.tex` sia `body.tex`, letti da
+`lib/file-storage.mjs`'s `readDirectoryFile`) — pensate esplicitamente per il frontend: nessuna
+logica di diff qui, solo i due testi grezzi. Il confronto vero e proprio (line-diff, libreria
+`diff`/jsdiff) vive interamente in `swipe-web/` (vedi `swipe-web/README.md`), che già ha il testo
+tailorizzato a disposizione dal risultato di `POST /:applicationId/cv` (il CV) o lo recupera dalla
+route bundle sopra (la cover letter, dato che il suo endpoint di tailoring non restituisce il
+contenuto inline). Zero LLM coinvolto in questo passo — è un fetch + confronto testuale, non
+un'altra generazione.
+
+**Verificato end-to-end in questo ambiente, nelle due metà consuete (nessuna `ANTHROPIC_API_KEY`
+reale):**
+- **La metà senza LLM, al 100% con dati reali/sintetici:** upload multipart reale di un `.tex`
+  compilabile (family `resumeSubheading` rilevata correttamente, 4 slot estratti da bullet/skill
+  reali) e di un bundle a 3 file (manifest corretto: 3 campi `candidate-constant`, 4
+  `per-application`, più il body) via `curl`; il budget di ±5 caratteri verificato sia nel caso
+  "dentro budget" sia leggendo la logica di rifiuto; il guardrail verificato sia nel caso pulito sia
+  nel catturare una fabbricazione iniettata di proposito; `applyPatches`/`applyLetterPatches`
+  verificate sui dati reali sopra (i campi `per-application` cambiano, i `candidate-constant`
+  restano intatti, il `body` è sostituito integralmente); un tentativo di compilazione reale che
+  **fallisce onestamente** (`"No LaTeX engine found"`, nessun tectonic/pdflatex in questo ambiente)
+  per entrambi i percorsi; il length-gate invocato su un PDF inesistente (perché la compilazione è
+  fallita) gestito correttamente come `{checked: false, reason: ...}`, non un crash.
+- **La metà con l'LLM, via HTTP reale fino allo stesso confine di sempre:** un'application reale
+  (job Qonto, JD reale da 7954 caratteri) con il CV canonico e il bundle cover-letter caricati sopra
+  → `POST /tailor/<id>/cv` e `POST /tailor/<id>/cover-letter` hanno entrambi attraversato
+  application → job → canonico → estrazione slot/manifest → prompt → **raggiunto l'endpoint reale
+  di Anthropic**, ricevendo lo stesso `401 invalid x-api-key` di ogni altro modulo, confermato nei
+  log del server con lo stack trace fino a `run-cv-tailor.mjs`/`run-cover-letter-tailor.mjs`, non un
+  errore nella route. Isolamento cross-utente verificato con un secondo utente reale: `404` su
+  `POST .../cv` (nessun canonico proprio, non vede quello del primo utente), lista documenti vuota
+  per un'application altrui, `401` senza sessione.
+- **Lato frontend** (`swipe-web/`), verificato con un vero browser Playwright: la sezione
+  "Documenti" in Impostazioni mostra i campi di upload correttamente; nel Tracker, i due pulsanti
+  "Tailor CV"/"Tailor Cover letter" per ogni card funzionano in modo indipendente (un errore su uno
+  non disabilita l'altro), entrambi hanno raggiunto lo stesso confine `401` mostrato correttamente
+  come "tailoring failed" sotto il pulsante giusto.
 
 **Limiti onesti, non silenziosi:**
-- **Solo CV, solo markdown.** Nessun render LaTeX/HTML/PDF (i renderer CLI esistono già —
-  `generate-latex.mjs`, `build-cv-html.mjs`, `generate-pdf.mjs` — ma l'orchestrazione backend non è
-  stata costruita in questa sessione), nessuna cover letter (`generate-cover-letter.mjs`'s pattern
-  a quattro angle-prompt non ancora portato).
-- **Nessuna vista diff prima/dopo.** Il piano stesso chiede una revisione visiva di cosa è stato
-  cambiato prima di fidarsi di un documento tailorizzato — `swipe-web/`'s `TailoredCvModal.tsx`
-  mostra solo il risultato finale, non un confronto col canonico.
-- **Non innescato automaticamente come `apply-analysis`.** A differenza del classificatore Fase 5,
-  tailorizzare un CV chiama sempre il modello premium — un costo reale che l'utente deve scegliere
-  esplicitamente per application dal Tracker, non qualcosa che deve succedere silenziosamente ad
-  ogni like.
+- **Nessun motore LaTeX in questo ambiente** (tectonic/pdflatex non installati) — entrambi i
+  percorsi sono verificati fino al tentativo di compilazione compreso, mai con una compilazione
+  riuscita; il length-gate della cover letter non è mai stato eseguito su un PDF vero per lo stesso
+  motivo.
+- **`ANTHROPIC_API_KEY` reale** mai verificata, stesso limite di ogni altro modulo che chiama
+  Anthropic in questo ambiente.
+- **Solo LaTeX, non HTML** (scelta esplicita, D8) — nessun meccanismo di slot-extraction per
+  template HTML arbitrari.
+- **Nessun retry automatico sul budget di ±5 caratteri** (CV) — un `422` termina la richiesta,
+  l'utente deve rilanciare il tailoring da capo.
+- **Interazione upload via file-picker non verificata con un browser automatizzato** (solo via
+  `curl` multipart reale) — lo strumento di automazione browser disponibile in questo ambiente non
+  supporta la selezione di file nativa; la UI è stata verificata visivamente (rendering corretto dei
+  campi) ma non l'interazione di selezione file stessa.
+
+### `modules/applicant-profile` — Fase 7 (dati per il form-filling)
+
+`GET`/`PATCH /me/applicant-profile` — i dati che `modules/apply` usa per compilare un modulo di
+candidatura reale (telefono, LinkedIn, GitHub, portfolio, località, permesso di lavoro/sponsorship,
+preavviso in giorni, più un elenco di "risposte standard" a domande ricorrenti). **Mai scritti da un
+LLM** (`applicant_profiles.customAnswers`, stesso principio di D8 applicato qui alle risposte di
+un modulo invece che al contenuto di un documento): l'utente compila questi campi lui stesso in
+Impostazioni, il form-filler li copia verbatim o li lascia vuoti, mai li genera.
+
+```bash
+curl -b session.txt http://localhost:3000/me/applicant-profile
+curl -b session.txt -X PATCH http://localhost:3000/me/applicant-profile \
+  -H 'content-type: application/json' \
+  -d '{"phone": "+39 331 195 78 15", "customAnswers": [{"questionPattern": "why anthropic", "answer": "..."}]}'
+```
+
+**Verificato end-to-end in questo ambiente** contro Postgres reale: `PATCH` con dati reali, `GET`
+successivo che li restituisce correttamente, upsert idempotente (una seconda `PATCH` aggiorna la
+stessa riga, non ne crea una seconda).
+
+### `modules/apply` — Fase 7 (one-click apply, D9: solo compilazione + anteprima)
+
+Per un'application il cui job è classificato `auto` da `modules/apply-analysis` (Fase 5), compila
+**il modulo di candidatura reale** con i soli valori noti, screenshot a pagina intera per revisione,
+**mai un invio automatico** — vedi `DECISIONS.md` D9 per il perché e i trade-off.
+
+**Pipeline** (`run-prepare.mjs`, `prepareApplication(userId, applicationId)`): `getApplication`/
+`getJobById` (stessi guard di sempre) → `getApplyAnalysis(job.id)`, **rifiuta con `422`** se il
+modo non è esattamente `'auto'` (o se il job non è mai stato analizzato) → carica in parallelo
+`user` (nome/email), `applicantProfile`, e i path assoluti degli eventuali PDF di CV/cover letter
+già compilati per QUESTA application (`attachments-repo.mjs`, `resolveStoragePath` su
+`documents` con `format='pdf'`) → **apre la pagina reale** (`field-inspector.mjs`, stessa logica di
+single-hop "segui il link Apply se la pagina non ha campi" già validata dal vivo da
+`form-inspector.mjs` in Fase 5, ma qui estrae descrittori per-campo — label/name/type/id — non solo
+conteggi) → `field-mapper.mjs` (puro, zero-LLM) decide per ogni campo: `fill` (un valore noto:
+nome/cognome dal nome utente, email, o un campo del profilo/una risposta standard abbinata per
+sottostringa), `file` (allega il PDF compilato, se il campo è riconosciuto come resume/cover
+letter E un PDF esiste), o `skip` con una ragione specifica — **mai** per `select`/`radio`/
+`checkbox`, sempre segnalati per completamento manuale (vedi D9) → i campi `fill`/`file` vengono
+davvero scritti nella pagina reale (`locator.fill()`/`setInputFiles()` — mai `.click()` su nulla
+che somigli a un invio) → screenshot a pagina intera (`page.screenshot({fullPage:true})`) → salvato
+(`documents`, `kind='apply_preview'`, `format='png'`, `content` = il report JSON, `fileUrl` = lo
+screenshot su `lib/file-storage.mjs`).
+
+```bash
+curl -b session.txt -X POST http://localhost:3000/apply/<applicationId>/prepare
+# {"documentId": "...", "report": {"formUrl": "...", "fields": [...], "filledCount": N, "skippedCount": M}}
+
+curl -b session.txt http://localhost:3000/apply/<applicationId>                # l'ultimo report
+curl -b session.txt http://localhost:3000/apply/<applicationId>/screenshot -o preview.png
+```
+
+**Verificato dal vivo contro una pagina di produzione reale, non un fixture:** un'offerta Anthropic
+reale su Greenhouse (`job-boards.greenhouse.io/anthropic/jobs/5101378008`) — la classificazione è
+stata forzata manualmente a `'auto'` per il test, perché nessuno dei 3 casi reali già classificati
+dalla Fase 5 lo è (`assisted`/`manual`/`manual`). Risultato reale: **28 campi rilevati**, **6
+compilati correttamente** (First Name/Last Name dal nome utente "Dev User", Email dall'utente,
+Phone e LinkedIn Profile dal profilo candidatura, e — significativo — "Why Anthropic?*" (una vera
+`<textarea>` di domanda aperta) abbinata correttamente alla risposta standard salvata con pattern
+`"why anthropic"`), **22 lasciati vuoti** ciascuno con una ragione precisa: ogni menu a tendina
+custom-renderizzato (mai toccato), un campo file "Attach" (nessun PDF ancora compilato per questa
+application), un campo `g-recaptcha-response` (mai avvicinato — è il token nascosto di reCAPTCHA),
+e campi correttamente riconosciuti come "portfolioUrl"/"workAuthorization" ma lasciati vuoti perché
+non ancora impostati nel profilo (mai un valore indovinato). Screenshot reale prodotto e verificato
+sui byte (`%PNG`, 1280×5449px). Verificati anche tutti i percorsi di errore: `422` su un job non
+analizzato o classificato diversamente da `auto`, isolamento cross-utente con un secondo utente
+reale (`404` sia su prepare sia sul recupero screenshot), `401` senza sessione.
+
+**Limiti onesti, non silenziosi:**
+- **Nessun invio, per scelta esplicita** (D9) — questa iterazione si ferma all'anteprima.
+- **Testato dal vivo su un solo vendor ATS** (Greenhouse) — Lever/Workday/altri non ancora
+  verificati con un `mode='auto'` reale (nessuno dei casi reali disponibili in questo ambiente lo è).
+- **Nessun retry o correzione assistita** per un campo `skip` — l'utente completa a mano sul sito
+  reale, il sistema non riprova né suggerisce un valore.
+- **Mapping per keyword, non per NLP** — un'etichetta di campo che non contiene una delle keyword
+  riconosciute (email/phone/linkedin/github/portfolio/location/notice period/work authorization)
+  finisce sempre in `skip`, anche se un umano capirebbe facilmente cosa chiede.
 
 ## Schema del database
 
@@ -952,16 +1125,57 @@ route reale sopra queste tabelle.
       sopra — incluso un processo server stantio che ha inizialmente mascherato il primo test del
       wiring). **Non ancora fatto:** rilevamento multi-step, mappatura campo→profilo (Fase 6/7),
       euristica di Livello 1 per provider oltre workday/linkedin.
-- [x] Fase 6 iniziata: tailoring CV in markdown (`modules/tailor`) — riusa `getCanonicalCv`
-      (`modules/evaluate`) e `extractJdSkills`/`classifySkillGaps` (`jd-skill-gap.mjs`) invariati,
-      applica un guardrail automatico anti-fabbricazione (la regola non negoziabile di AGENTS.md,
-      enforced col codice non solo richiesta nel prompt), verificato fino allo stesso confine
-      Anthropic reale di `modules/evaluate` (`401 invalid x-api-key`) con una JD reale da 7954
-      caratteri. Un bug reale trovato e corretto lato frontend (`apiFetch`: un POST senza body con
-      `content-type: application/json` veniva rifiutato da Fastify). **Non ancora fatto:** render
-      LaTeX/HTML/PDF del markdown tailorizzato, cover letter, vista diff prima/dopo.
-- [ ] Tutto il resto oltre la Fase 6: render documenti (LaTeX/HTML/PDF), cover letter, Fase 7
-      (one-click apply), Fase 9 (hardening/deploy) — vedi [ROADMAP-APP.md](../ROADMAP-APP.md)
+- [x] Fase 6, rifatta (D8 in `DECISIONS.md`): upload CV `.tex` singolo file +
+      tailoring in place (`run-cv-tailor.mjs`) — riusa `lib/latex-content.mjs`'s `detectFamily`/
+      `extractSlots`/`applyPatches` invariati (stessa meccanica di `modes/latex-tex.md`), patch
+      generate dal modello premium entro un budget di ±5 caratteri per slot (stesso vincolo di
+      `patch-latex-content.mjs`), guardrail anti-fabbricazione, compilazione via
+      `generate-latex.mjs` (`compileOnly=true`). Verificato: upload multipart reale (family
+      `resumeSubheading` rilevata, slot estratti da bullet reali), budget/guardrail/applyPatches
+      verificati con dati reali, compilazione fallisce onestamente (nessun motore LaTeX in questo
+      ambiente), HTTP reale fino allo stesso confine Anthropic di sempre (`401`), isolamento
+      cross-utente.
+- [x] Fase 6, rifatta: upload cover letter bundle a 3 file (`main.tex`+`info.tex`+`body.tex`) +
+      tailoring in place (`run-cover-letter-tailor.mjs`) — riusa `lib/letter-content.mjs`'s
+      `buildLetterManifest`/`applyLetterPatches` invariati (stessa meccanica di
+      `modes/cover-letter-tex.md`): campi `per-application` patchati liberamente, campi
+      `candidate-constant` mai toccati (un tentativo del modello fa fallire con `422`), `body`
+      riscritto per intero (7 paragrafi, no trattini come punteggiatura), length-gate
+      (`check-letter-length.mjs`, subprocess) riportato in risposta, non bloccante. Verificato:
+      upload multipart reale (manifest corretto: 3 candidate-constant, 4 per-application), patch
+      mechanics verificate con dati reali (campi cambiati vs preservati correttamente), guardrail
+      cross-check contro il CV canonico quando esiste, HTTP reale fino allo stesso confine
+      Anthropic, isolamento cross-utente.
+      **Non ancora fatto (al momento):** template HTML (solo LaTeX per ora, scelta esplicita),
+      retry automatico sul budget di ±5 caratteri, verifica con un motore LaTeX reale o una
+      `ANTHROPIC_API_KEY` reale, interazione di upload file verificata con un browser automatizzato
+      (solo `curl`).
+- [x] Fase 6, vista diff prima/dopo: `GET /cv/canonical` + `GET /cover-letter/canonical` espongono
+      il contenuto canonico; `swipe-web/`'s nuovo `DiffModal.tsx` (libreria `diff`/jsdiff,
+      `diffLines`) confronta canonico vs tailorizzato — per il CV usa il contenuto già incluso
+      nella risposta di `POST /:applicationId/cv`, per la cover letter recupera `info.tex`/
+      `body.tex` tailorizzati via la route bundle. Zero LLM in questo passo. Verificato con un
+      browser reale (canonico vero via `GET`, contenuto tailorizzato sintetico dato il confine
+      Anthropic): il conteggio di righe aggiunte/rimosse/invariate nel DOM corrisponde esattamente
+      alle differenze reali iniettate, per entrambi i tipi di documento.
+- [x] Fase 7, one-click apply — scope ridotto a "solo compilazione + anteprima, mai invio" (D9 in
+      `DECISIONS.md`, deciso esplicitamente con l'utente prima di scrivere codice, vista la
+      superficie di rischio qualitativamente diversa — siti di terze parti reali). Nuovo modulo
+      `modules/applicant-profile` (dati di form-filling, mai scritti da un LLM) + `modules/apply`
+      (`field-inspector.mjs` per-campo, `field-mapper.mjs` puro zero-LLM, `run-prepare.mjs`
+      orchestrazione). Gate rigido su `apply_analyses.mode === 'auto'`; mai un valore indovinato
+      per select/radio/checkbox; nessuna route di invio esiste nel codice. Verificato dal vivo
+      contro una vera offerta Anthropic su Greenhouse (classificazione forzata ad `auto` per il
+      test, dato che nessuno dei 3 casi reali già classificati dalla Fase 5 lo è): 28 campi reali,
+      6 compilati correttamente (incl. una risposta standard abbinata a una vera domanda aperta
+      "Why Anthropic?"), 22 lasciati vuoti con ragione specifica, screenshot reale prodotto
+      (1280×5449px, PNG valido), tutti i percorsi di errore verificati (`422` non-`auto`, `404`
+      isolamento cross-utente, `401` senza sessione). **Non ancora fatto:** invio (per scelta
+      esplicita), testato solo su Greenhouse (non Lever/Workday/altri con un `mode='auto'` reale),
+      nessun retry/correzione assistita per un campo saltato.
+- [ ] Tutto il resto oltre la Fase 7: ingestione CV caricato in PDF (percorso diverso
+      dall'upload `.tex`), invio candidatura con conferma esplicita, Fase 9 (hardening/deploy) —
+      vedi [ROADMAP-APP.md](../ROADMAP-APP.md)
 
 ## Vulnerabilità note (npm audit)
 

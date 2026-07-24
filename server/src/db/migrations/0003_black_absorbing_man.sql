@@ -1,0 +1,1 @@
+ALTER TYPE "public"."cv_format" ADD VALUE 'pdf' BEFORE 'pdf_uploaded';

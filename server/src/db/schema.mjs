@@ -37,7 +37,14 @@ export const applyModeEnum = pgEnum('apply_mode', ['auto', 'assisted', 'manual']
 
 export const swipeDirectionEnum = pgEnum('swipe_direction', ['left', 'right', 'up', 'save']);
 
-export const cvFormatEnum = pgEnum('cv_format', ['markdown', 'latex', 'html', 'pdf_uploaded']);
+// 'pdf' = rendered from a tailored markdown/latex/html document (Fase 6 render
+// orchestration); 'pdf_uploaded' = a user-uploaded PDF ingested as-is (Fase
+// 6.3, not built yet) — kept distinct so a rendered artifact never gets
+// confused with an unparsed upload that has no backing content.
+// 'png' = a full-page screenshot of a filled-but-not-submitted application
+// form (Fase 7 — modules/apply's prepareApplication), stored so the review
+// step doesn't require re-running Playwright to see what was filled.
+export const cvFormatEnum = pgEnum('cv_format', ['markdown', 'latex', 'html', 'pdf', 'pdf_uploaded', 'png']);
 
 // ── users ────────────────────────────────────────────────────────────────
 // Doubles as better-auth's `user` model (see ../auth.mjs) — name/emailVerified/
@@ -60,6 +67,30 @@ export const users = pgTable('users', {
 }, (t) => ({
   emailUnique: uniqueIndex('users_email_unique').on(t.email),
 }));
+
+// ── applicant_profiles ───────────────────────────────────────────────────
+// Fase 7 (modules/apply, one-click-apply prep): the form-filling data
+// `users` doesn't carry (phone/LinkedIn/GitHub/portfolio/location/work
+// authorization/notice period) plus a user-maintained list of standing
+// answers to common application questions. `customAnswers` is deliberately
+// never LLM-written — same "never fabricate, never author content" rule as
+// D8's document tailoring — the user types these themselves in Settings;
+// the form-filler only ever copies a value here into a matching field or
+// leaves it blank for manual completion, never invents one.
+export const applicantProfiles = pgTable('applicant_profiles', {
+  userId: uuid('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
+  phone: varchar('phone', { length: 32 }),
+  linkedinUrl: text('linkedin_url'),
+  githubUrl: text('github_url'),
+  portfolioUrl: text('portfolio_url'),
+  location: varchar('location', { length: 128 }),
+  workAuthorization: text('work_authorization'), // free text, e.g. "EU citizen, no sponsorship needed"
+  noticePeriodDays: integer('notice_period_days'),
+  // [{ questionPattern: string, answer: string }] — questionPattern is a
+  // case-insensitive substring matched against a form field's label text.
+  customAnswers: jsonb('custom_answers').notNull().default([]),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
 
 // ── sessions / accounts / verifications (better-auth) ──────────────────────
 // Standard better-auth schema (id/userId/token/... field lists per its docs),

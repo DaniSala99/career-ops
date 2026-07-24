@@ -1,30 +1,81 @@
 import { requireAuth } from '../auth/require-auth.mjs';
-import { CvNotFoundError } from '../evaluate/documents-repo.mjs';
 import {
+  uploadCanonicalCv,
   tailorCvForApplication,
-  ApplicationNotFoundError,
-  InsufficientJdError,
-  FabricationGuardrailError,
-} from './run-tailor.mjs';
-import { listDocumentsForApplication } from './documents-repo.mjs';
+  UnsupportedLatexLayoutError,
+  StructuringError as CvStructuringError,
+  FabricationGuardrailError as CvFabricationGuardrailError,
+  LengthBudgetError,
+} from './run-cv-tailor.mjs';
+import {
+  uploadCanonicalCoverLetter,
+  tailorCoverLetterForApplication,
+  MissingBundleFilesError,
+  StructuringError as CoverLetterStructuringError,
+  CandidateConstantPatchError,
+  FabricationGuardrailError as CoverLetterFabricationGuardrailError,
+} from './run-cover-letter-tailor.mjs';
+import { ApplicationNotFoundError, InsufficientJdError } from './errors.mjs';
+import { listDocumentsForApplication, getDocument, getCanonicalDocument, CanonicalDocumentNotFoundError } from './documents-repo.mjs';
+import { readStoredFile, readDirectoryFile } from '../../lib/file-storage.mjs';
+import { detectFamily } from '../../../../lib/latex-content.mjs';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
- * Fase 6 (document tailoring) — CV-only for now (roadmap's own "un canonico,
- * tre render": this produces the tailored canonical markdown; LaTeX/HTML/PDF
- * rendering of it is a separate, not-yet-built step). Scoped to one
- * application at a time (not one job): a tailored CV is meaningful only in
- * the context of a specific tracked application, unlike apply_analyses which
- * is a property of the job/ATS shared across users.
+ * Fase 6 (document tailoring), rewritten (see server/DECISIONS.md D8): the
+ * system never authors a CV or cover letter from scratch. The user uploads
+ * their OWN .tex CV / LaTeX cover-letter bundle once as their canonical
+ * document, and every application's "tailoring" patches ONLY the extracted
+ * prose slots in place — never the preamble, macros, or layout — reusing
+ * lib/latex-content.mjs and lib/letter-content.mjs (the exact mechanism
+ * modes/latex-tex.md and modes/cover-letter-tex.md already use in the CLI)
+ * unchanged.
+ *
+ * CV:
+ *   POST /cv/upload — multipart, field "file" — validates the layout family
+ *     (resumeSubheading/tabularx-itemize/luxsleekCV) and stores it canonical.
+ *   POST /:applicationId/cv — tailors the canonical .tex in place for one
+ *     application (run-cv-tailor.mjs), compiles it, returns the result.
+ *
+ * Cover letter:
+ *   POST /cover-letter/upload — multipart, fields "main"/"info"/"body" (+ any
+ *     extra file parts as sibling assets, e.g. a signature image) — stores
+ *     the bundle canonical.
+ *   POST /:applicationId/cover-letter — tailors the bundle in place
+ *     (run-cover-letter-tailor.mjs), compiles it, runs the length gate.
+ *
+ * Both: GET /:applicationId lists every document (canonical + tailored +
+ * pdf) for that application; GET /:applicationId/documents/:documentId/file
+ * downloads a single-file (PDF) document. A tailored cover-letter bundle's
+ * individual source files are fetched via the bundle-specific file route
+ * below, since fileUrl there is a directory, not a single file.
  */
 export default async function tailorRoutes(app) {
   app.addHook('preHandler', requireAuth);
 
   app.setErrorHandler((err, request, reply) => {
+    if (err instanceof ApplicationNotFoundError || err instanceof CanonicalDocumentNotFoundError) {
+      reply.code(404);
+      return reply.send({ error: err.message });
+    }
+    if (
+      err instanceof InsufficientJdError
+      || err instanceof UnsupportedLatexLayoutError
+      || err instanceof MissingBundleFilesError
+      || err instanceof CvStructuringError
+      || err instanceof CoverLetterStructuringError
+      || err instanceof LengthBudgetError
+      || err instanceof CandidateConstantPatchError
+      || err instanceof CvFabricationGuardrailError
+      || err instanceof CoverLetterFabricationGuardrailError
+    ) {
+      reply.code(422);
+      return reply.send({ error: err.message, ...(err.violations ? { violations: err.violations } : {}), ...(err.overBudget ? { overBudget: err.overBudget } : {}) });
+    }
     app.log.error({ err }, 'tailor request failed');
     reply.code(500);
-    reply.send({ error: 'tailoring failed' });
+    return reply.send({ error: 'tailoring failed' });
   });
 
   app.get('/:applicationId', async (request, reply) => {
@@ -35,26 +86,112 @@ export default async function tailorRoutes(app) {
     return listDocumentsForApplication(request.userId, request.params.applicationId);
   });
 
-  app.post('/:applicationId', async (request, reply) => {
+  app.get('/cv/canonical', async (request) => {
+    const doc = await getCanonicalDocument(request.userId, 'cv');
+    return { id: doc.id, content: doc.content, family: detectFamily(doc.content), createdAt: doc.createdAt };
+  });
+
+  app.get('/cover-letter/canonical', async (request) => {
+    const doc = await getCanonicalDocument(request.userId, 'cover_letter');
+    const [infoTex, bodyTex] = await Promise.all([
+      readDirectoryFile(doc.fileUrl, 'info.tex'),
+      readDirectoryFile(doc.fileUrl, 'body.tex'),
+    ]);
+    return { id: doc.id, infoTex: infoTex.toString('utf-8'), bodyTex: bodyTex.toString('utf-8'), createdAt: doc.createdAt };
+  });
+
+  app.post('/cv/upload', async (request, reply) => {
+    const data = await request.file();
+    if (!data) {
+      reply.code(400);
+      return { error: 'multipart field "file" (a .tex file) is required' };
+    }
+    const buffer = await data.toBuffer();
+    const result = await uploadCanonicalCv(request.userId, buffer.toString('utf-8'));
+    reply.code(201);
+    return result;
+  });
+
+  app.post('/:applicationId/cv', async (request, reply) => {
     if (!UUID_RE.test(request.params.applicationId)) {
       reply.code(400);
       return { error: 'applicationId must be a UUID' };
     }
+    return tailorCvForApplication(request.userId, request.params.applicationId);
+  });
 
-    try {
-      return await tailorCvForApplication(request.userId, request.params.applicationId);
-    } catch (err) {
-      if (err instanceof ApplicationNotFoundError || err instanceof CvNotFoundError) {
-        reply.code(404);
-        return { error: err.message };
-      }
-      if (err instanceof InsufficientJdError || err instanceof FabricationGuardrailError) {
-        reply.code(422);
-        return { error: err.message, ...(err.violations ? { violations: err.violations } : {}) };
-      }
-      app.log.error({ err }, 'tailoring failed');
-      reply.code(500);
-      return { error: 'tailoring failed' };
+  app.post('/cover-letter/upload', async (request, reply) => {
+    const files = [];
+    for await (const part of request.parts()) {
+      if (part.type !== 'file') continue;
+      const buffer = await part.toBuffer();
+      // "main"/"info"/"body" fields map to the fixed filenames the bundle
+      // mechanics (lib/letter-content.mjs) expect; any other file field is
+      // a sibling asset (e.g. a signature image) kept under its own
+      // uploaded filename.
+      const name = ['main', 'info', 'body'].includes(part.fieldname)
+        ? `${part.fieldname}.tex`
+        : part.filename;
+      files.push({ name, buffer });
     }
+    if (files.length === 0) {
+      reply.code(400);
+      return { error: 'multipart fields "main", "info", "body" (each a .tex file) are required, plus any optional sibling asset' };
+    }
+    const result = await uploadCanonicalCoverLetter(request.userId, files);
+    reply.code(201);
+    return result;
+  });
+
+  app.post('/:applicationId/cover-letter', async (request, reply) => {
+    if (!UUID_RE.test(request.params.applicationId)) {
+      reply.code(400);
+      return { error: 'applicationId must be a UUID' };
+    }
+    return tailorCoverLetterForApplication(request.userId, request.params.applicationId);
+  });
+
+  app.get('/:applicationId/documents/:documentId/file', async (request, reply) => {
+    const { applicationId, documentId } = request.params;
+    if (!UUID_RE.test(applicationId) || !UUID_RE.test(documentId)) {
+      reply.code(400);
+      return { error: 'applicationId and documentId must be UUIDs' };
+    }
+
+    const document = await getDocument(request.userId, documentId);
+    if (!document || document.applicationId !== applicationId || !document.fileUrl) {
+      reply.code(404);
+      return { error: 'document not found or has no downloadable file' };
+    }
+    if (document.format !== 'pdf' && document.format !== 'pdf_uploaded') {
+      // A cover-letter bundle's fileUrl is a directory, not a single file —
+      // use /documents/:documentId/bundle/:filename below for those.
+      reply.code(400);
+      return { error: 'this document is not a single downloadable file — see the bundle file route' };
+    }
+
+    const buffer = await readStoredFile(document.fileUrl);
+    reply.header('content-type', 'application/pdf');
+    reply.header('content-disposition', `attachment; filename="${document.kind}-${document.id}.pdf"`);
+    return reply.send(buffer);
+  });
+
+  app.get('/:applicationId/documents/:documentId/bundle/:filename', async (request, reply) => {
+    const { applicationId, documentId, filename } = request.params;
+    if (!UUID_RE.test(applicationId) || !UUID_RE.test(documentId)) {
+      reply.code(400);
+      return { error: 'applicationId and documentId must be UUIDs' };
+    }
+
+    const document = await getDocument(request.userId, documentId);
+    if (!document || document.applicationId !== applicationId || document.kind !== 'cover_letter' || document.format !== 'latex' || !document.fileUrl) {
+      reply.code(404);
+      return { error: 'bundle document not found' };
+    }
+
+    const buffer = await readDirectoryFile(document.fileUrl, filename);
+    reply.header('content-type', filename.endsWith('.pdf') ? 'application/pdf' : 'application/x-tex');
+    reply.header('content-disposition', `attachment; filename="${filename}"`);
+    return reply.send(buffer);
   });
 }

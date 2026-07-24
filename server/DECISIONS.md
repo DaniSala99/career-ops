@@ -103,6 +103,150 @@ stesso. Stack: Vite (non Next.js) + React + TypeScript + framer-motion per i ges
   stesso comportamento invece di doverlo replicare. `swipe-web/`'s `SwipePage.tsx` non chiama più
   `POST /applications` separatamente.
 
+## D6 — ~~Il ponte markdown → JSON strutturato per il render~~ (SUPERSEDUTA da D8)
+
+**Superseduta nella stessa giornata, prima di essere mai committata.** D6 descriveva una pipeline
+che generava un CV/cover letter **da zero** via LLM a partire dal CV canonico in markdown
+(`run-tailor.mjs` + `run-render.mjs` + `canonical-schema.mjs`), poi una seconda chiamata LLM per
+strutturarlo in JSON per `build-cv-html.mjs`/`build-cv-latex.mjs`. L'utente ha chiarito esplicitamente,
+subito dopo, che **il sistema non deve mai generare un CV o una cover letter da zero** — deve invece
+adattare in place un file `.tex`/`.html` che l'utente ha già scritto lui stesso. Tutto il codice di
+D6 (incluso il gemello mai-committato per la cover letter, un wizard a 4 domande) è stato rimosso
+nella stessa sessione, prima che questo fork lo vedesse mai in un commit. Vedi **D8** sotto per la
+sostituzione. Lasciata qui (invece di cancellata) per lo stesso motivo della tabella "Decisioni
+rimandate" sotto: la cronologia di cosa è stato provato e perché è stato scartato resta leggibile.
+
+## D7 — Storage dei documenti renderizzati: disco locale, non object storage
+
+**Decisione:** `documents.fileUrl` (colonna presente dallo schema iniziale ma senza backend) punta a
+un path relativo sotto `server/storage/` (gitignored), gestito da `lib/file-storage.mjs` con un
+path-traversal guard. Nessun S3/R2/MinIO in questa fase.
+
+**Motivazione:** il roadmap stesso (Fase 9) non ha ancora deciso l'hosting, ma orienta verso un
+singolo VPS (Hetzner/Fly.io) — per quel modello di deploy il disco locale è la scelta più semplice
+che funziona, non un compromesso. `fileUrl` salva un path relativo alla storage root, non un URL
+pubblico: migrare a object storage in futuro tocca solo l'implementazione di `saveFile`/
+`readStoredFile`, non lo schema DB né i chiamanti (`run-render.mjs`, la route di download in
+`modules/tailor/routes.mjs`).
+
+**Conseguenze:**
+- Non sopravvive a una replica multi-istanza del server senza un volume condiviso — accettabile
+  finché l'hosting resta un singolo VPS (Fase 9 ancora aperta, vedi tabella sotto).
+- Il download (`GET /tailor/:applicationId/documents/:documentId/file`) passa sempre dal server
+  (autenticato, scoped su `(id, userId, applicationId)`), mai un link diretto al file — stesso
+  livello di protezione cross-utente di ogni altra route di questo fork (D1).
+
+## D8 — Fase 6, rifatta: mai generare da zero, sempre tailorizzare in place un file dell'utente
+
+**Decisione:** il sistema non genera mai un CV o una cover letter da zero via LLM. L'utente carica
+**il proprio file `.tex` già scritto** una volta come documento canonico (`applicationId=null`, come
+il markdown canonico prima) — un CV singolo file, un bundle a 3 file per la cover letter
+(`main.tex`+`info.tex`+`body.tex`, layout fisso). Ogni application "tailorizza" quel file **in
+place**: solo le sezioni di prosa estratte vengono patchate, mai preambolo/macro/struttura. Riusa
+**esattamente** la meccanica che la CLI usa già per `latex-tex`/`cover-letter-tex`
+(`lib/latex-content.mjs`'s `detectFamily`/`extractSlots`/`applyPatches`, `lib/letter-content.mjs`'s
+`buildLetterManifest`/`applyLetterPatches`), non una reinvenzione.
+
+**Motivazione:** richiesta esplicita e non negoziabile dell'utente, arrivata a metà sviluppo di D6
+(vedi sopra) — l'output deve rispecchiare il file che l'utente ha già curato a mano (font, spaziatura,
+struttura), non un documento ricostruito da un LLM che parte dal markdown. Riusare i meccanismi CLI
+esistenti invece di inventarne di nuovi significa: zero rischio di fabbricazione aggiuntivo (i patch
+sono span-replace su testo esistente, non generazione libera), lo stesso vincolo di budget grafico
+(±5 caratteri per slot CV, verificato dal vivo) e lo stesso length-gate (1.5 pagine per la cover
+letter) che la CLI ha già validato in produzione.
+
+**Perché solo LaTeX, non anche HTML (scelta presa esplicitamente con l'utente):** la CLI non ha mai
+avuto un equivalente "bring your own template" per HTML — solo per LaTeX (`modes/latex-tex.md`).
+Costruire un meccanismo di slot-extraction per HTML arbitrario da zero, senza un riferimento CLI
+già validato, avrebbe significato reinventare (con più rischio di rotture su HTML reale) invece di
+riusare. HTML resta un gap onesto per una sessione futura, non finto qui.
+
+**Perché il bundle a 3 file per la cover letter, non un singolo file semplificato (scelta presa
+esplicitamente con l'utente):** la CLI stessa distingue `info.tex` (campi per-application, patchati
+liberamente, nessun budget di lunghezza) da `body.tex` (riscrittura completa, gate post-compile sul
+numero di pagine) da `main.tex` (mai toccato). Un singolo file avrebbe richiesto reinventare questa
+distinzione da zero, perdendo la protezione "candidate-constant" (nome/email/telefono mai patchati
+senza richiesta esplicita) e il length-gate già calibrato (`check-letter-length.mjs`).
+
+**Conseguenze:**
+- Nuovo endpoint di upload (`POST /tailor/cv/upload`, `POST /tailor/cover-letter/upload`), quindi
+  `@fastify/multipart` come nuova dipendenza — non serviva prima (nessuna route accettava file).
+- `documents.content` per il CV canonico/tailorizzato è il testo `.tex` grezzo (non markdown, non
+  JSON) — coerente con `format: 'latex'` sull'enum già esistente, nessuna migrazione di schema
+  necessaria oltre a quella già fatta per `format: 'pdf'` (D7, invariata).
+- La cover letter, essendo un bundle multi-file (+ asset opzionali come una firma), non entra in
+  `documents.content` — `documents.fileUrl` punta invece a una **directory** sotto
+  `server/storage/` (D7, esteso con `saveDirectoryFiles`/`readDirectoryFile`/`copyDirectoryFiles` in
+  `lib/file-storage.mjs`), non a un singolo file. Una route dedicata
+  (`GET /tailor/:applicationId/documents/:documentId/bundle/:filename`) serve i singoli file di un
+  bundle, distinta dalla route generica per un documento a file singolo (PDF).
+- Il guardrail anti-fabbricazione (`guardrail.mjs`, invariato) resta in uso su ENTRAMBI i percorsi:
+  per il CV, sul testo di tutti i patch proposti; per la cover letter, sul patch del `body` (e sui
+  campi per-application), verificato contro il CV canonico dell'utente quando esiste — un
+  degradamento onesto (non un blocco) se l'utente non ha ancora caricato un CV.
+- Nessun retry automatico quando i patch superano il budget di ±5 caratteri (CV) — a differenza
+  della CLI interattiva, che può chiedere all'utente di riprovare, il backend restituisce
+  semplicemente un `422` con il dettaglio degli slot fuori budget: non c'è ancora un meccanismo di
+  "riprova con feedback" automatico (gap onesto, non bloccante per l'uso reale).
+
+## D9 — Fase 7 (one-click apply): solo compilazione + anteprima, mai invio automatico
+
+**Decisione:** `modules/apply` compila il modulo di candidatura REALE (Playwright, sulla pagina ATS
+vera) con i soli valori che l'utente ha fornito esplicitamente (profilo candidatura, risposte
+standard, PDF di CV/cover letter già compilati), produce uno screenshot a pagina intera per la
+revisione, **e si ferma lì**. Non esiste, in questo modulo, alcuna route o funzione che clicchi un
+pulsante di invio/conferma su un sito reale — l'utente porta a termine la candidatura lui stesso,
+sul sito vero, fuori da quest'app.
+
+**Motivazione — presa esplicitamente con l'utente prima di scrivere codice:** questa è la fase a
+rischio più alto dell'intera roadmap (lo dice il piano originale stesso, §3: ToS degli ATS,
+CAPTCHA, doppia candidatura) — a differenza del tailoring documenti (Fase 6, che modifica solo
+i file dell'utente), qui il codice interagisce con siti di terze parti reali e, se estesa fino
+all'invio, invierebbe candidature reali a datori di lavoro reali. Tre opzioni erano sul tavolo:
+- **Solo compilazione + anteprima (scelta):** il rischio più alto (submission automatica, doppia
+  candidatura, invio prematuro) resta escluso per costruzione — non è un interruttore da
+  disattivare, il codice per inviare semplicemente non esiste in questa iterazione.
+- **Compilazione + invio dietro conferma esplicita (scartata per ora):** più fedele alla visione
+  "one-click apply" del piano originale, ma introduce codice che esegue submission reali — rimandata
+  a quando l'infrastruttura di anteprima sarà stata usata abbastanza da fidarsene.
+- **Non fare Fase 7 ora (scartata):** l'utente ha scelto di procedere con la portata ridotta.
+
+**Ambito tecnico della scelta:**
+- Gate rigido su `apply_analyses.mode === 'auto'` (Fase 5) — un modulo classificato `assisted` o
+  `manual`, o mai analizzato, viene rifiutato con `422` prima di aprire qualunque pagina.
+- **Mai select/radio/checkbox**: `field-mapper.mjs` non tenta mai di indovinare un'opzione — un
+  valore sbagliato in un menu a tendina (es. "anni di esperienza") scrive un dato reale sbagliato in
+  una candidatura reale, un fallimento peggiore di un campo di testo vuoto che l'utente nota subito
+  nello screenshot. Ogni select/radio/checkbox è sempre segnalato come "da completare a mano".
+  Stessa filosofia "mai inventare" di D8, applicata qui alle risposte di un modulo invece che al
+  contenuto di un documento.
+  Nessuna risposta è mai generata da un LLM: solo dati che l'utente ha scritto lui stesso in
+  `applicant_profiles` (telefono/LinkedIn/GitHub/portfolio/località/permesso di lavoro/preavviso) o
+  nelle sue "risposte standard" (`customAnswers`, coppie pattern→risposta abbinate per sottostringa
+  case-insensitive contro l'etichetta reale del campo).
+- Un campo che il codice non sa compilare con certezza resta **vuoto**, mai una congettura.
+
+**Conseguenze:**
+- Nuova tabella `applicant_profiles` (`modules/applicant-profile`) — dati di form-filling mai
+  scritti da un LLM, mantenuti dall'utente in Impostazioni.
+- Nuovo valore `'png'` sull'enum `cv_format` esistente, per lo screenshot di revisione (riusa
+  `documents` con `kind='apply_preview'` invece di una tabella nuova — stesso pattern di riuso già
+  scelto in D7/D8).
+- `modules/apply/field-inspector.mjs` è un cugino field-level di
+  `modules/apply-analysis/form-inspector.mjs` (Fase 5, che produce solo conteggi per il verdetto
+  auto/assistito/manuale) — duplicato deliberatamente invece di refactorizzato in comune, perché i
+  due hanno bisogno di forme di ritorno diverse (conteggi vs. descrittori di campo con `label`/
+  `name` per il mapping) e il riuso non valeva l'accoppiamento.
+- **Verificato dal vivo contro una pagina di produzione reale**, non un fixture: un'offerta reale
+  Anthropic su Greenhouse (classificazione forzata manualmente a `auto` per il test, dato che le 3
+  offerte reali già classificate dalla Fase 5 sono `assisted`/`manual`/`manual` — nessuna era
+  `auto`), 28 campi reali rilevati, 6 compilati correttamente (nome/cognome dal nome utente, email,
+  telefono e LinkedIn dal profilo, una risposta standard "why anthropic" abbinata correttamente a
+  una vera domanda aperta "Why Anthropic?"), 22 lasciati vuoti con una ragione specifica ciascuno —
+  inclusi tutti i menu a tendina, un campo `g-recaptcha-response` (mai avvicinato), e i campi
+  riconosciuti come "website"/"visa sponsorship" ma correttamente non compilati perché quei valori
+  non erano ancora impostati nel profilo. Screenshot reale prodotto (1280×5449px, PNG valido).
+
 ## Decisioni rimandate — stato
 
 Le tre righe di questa tabella (scritta prima di iniziare a scrivere codice) sono ora tutte

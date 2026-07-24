@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   createSearchProfile,
   deleteSearchProfile,
@@ -6,8 +6,14 @@ import {
   fetchSearchProfiles,
   updateMe,
   updateSearchProfile,
+  uploadCanonicalCv,
+  uploadCanonicalCoverLetter,
+  fetchApplicantProfile,
+  updateApplicantProfile,
 } from '../lib/queries';
+import type { ApplicantProfile, CustomAnswer } from '../lib/queries';
 import { TagListEditor } from '../components/TagListEditor';
+import { ApiError } from '../lib/api';
 import type { SearchProfile, UserSettings } from '../lib/types';
 
 const TIMEZONES = ['UTC', 'Europe/Rome', 'Europe/London', 'America/New_York', 'America/Los_Angeles', 'Asia/Tokyo'];
@@ -166,10 +172,208 @@ function SearchProfilesSection() {
   );
 }
 
+/**
+ * Fase 6, D8 (server/DECISIONS.md): the system never authors a CV or cover
+ * letter from scratch — the user uploads their OWN .tex CV / LaTeX
+ * cover-letter bundle once here, and the Tracker's per-application actions
+ * tailor it in place (patch the extracted prose slots only, never
+ * preamble/layout — see server/README.md's modules/tailor).
+ */
+function DocumentsSection() {
+  const [cvInfo, setCvInfo] = useState<{ family: string; slotCount: number } | null>(null);
+  const [cvError, setCvError] = useState<string | null>(null);
+  const [cvUploading, setCvUploading] = useState(false);
+  const cvInputRef = useRef<HTMLInputElement>(null);
+
+  const [letterInfo, setLetterInfo] = useState<{ files: string[] } | null>(null);
+  const [letterError, setLetterError] = useState<string | null>(null);
+  const [letterUploading, setLetterUploading] = useState(false);
+  const mainInputRef = useRef<HTMLInputElement>(null);
+  const infoInputRef = useRef<HTMLInputElement>(null);
+  const bodyInputRef = useRef<HTMLInputElement>(null);
+
+  async function handleCvUpload() {
+    const file = cvInputRef.current?.files?.[0];
+    if (!file) return;
+    setCvUploading(true);
+    setCvError(null);
+    try {
+      const result = await uploadCanonicalCv(file);
+      setCvInfo({ family: result.family, slotCount: result.slotCount });
+    } catch (err) {
+      setCvError(err instanceof ApiError ? err.message : 'Errore imprevisto');
+    } finally {
+      setCvUploading(false);
+    }
+  }
+
+  async function handleLetterUpload() {
+    const main = mainInputRef.current?.files?.[0];
+    const info = infoInputRef.current?.files?.[0];
+    const body = bodyInputRef.current?.files?.[0];
+    if (!main || !info || !body) {
+      setLetterError('Servono tutti e tre i file: main.tex, info.tex, body.tex');
+      return;
+    }
+    setLetterUploading(true);
+    setLetterError(null);
+    try {
+      const result = await uploadCanonicalCoverLetter(main, info, body);
+      setLetterInfo({ files: result.files });
+    } catch (err) {
+      setLetterError(err instanceof ApiError ? err.message : 'Errore imprevisto');
+    } finally {
+      setLetterUploading(false);
+    }
+  }
+
+  return (
+    <div className="settings-section">
+      <h3>Documenti</h3>
+      <p className="settings-hint">
+        Il sistema non genera mai un CV o una cover letter da zero: carica i tuoi file già scritti,
+        verranno adattati in place (solo contenuto, mai struttura/preambolo) per ogni candidatura.
+      </p>
+
+      <div className="documents-upload">
+        <strong>CV (.tex)</strong>
+        <p className="settings-hint">Layout supportati: resumeSubheading, tabularx-itemize, LuxSleek-CV.</p>
+        <input type="file" accept=".tex" ref={cvInputRef} />
+        <button type="button" className="link-btn" disabled={cvUploading} onClick={handleCvUpload}>
+          {cvUploading ? 'Carico…' : 'Carica CV'}
+        </button>
+        {cvInfo && <p className="saved-note">Caricato ✓ — layout {cvInfo.family}, {cvInfo.slotCount} sezioni modificabili</p>}
+        {cvError && <p className="tailor-error">{cvError}</p>}
+      </div>
+
+      <div className="documents-upload">
+        <strong>Cover letter (main.tex + info.tex + body.tex)</strong>
+        <div className="documents-upload-fields">
+          <label>main.tex <input type="file" accept=".tex" ref={mainInputRef} /></label>
+          <label>info.tex <input type="file" accept=".tex" ref={infoInputRef} /></label>
+          <label>body.tex <input type="file" accept=".tex" ref={bodyInputRef} /></label>
+        </div>
+        <button type="button" className="link-btn" disabled={letterUploading} onClick={handleLetterUpload}>
+          {letterUploading ? 'Carico…' : 'Carica cover letter'}
+        </button>
+        {letterInfo && <p className="saved-note">Caricato ✓ — {letterInfo.files.join(', ')}</p>}
+        {letterError && <p className="tailor-error">{letterError}</p>}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Fase 7 (one-click apply), D9 in server/DECISIONS.md: the form-filling data
+ * modules/apply needs, maintained entirely by the user — never LLM-written.
+ * `customAnswers` is a list of (substring pattern -> standing answer) pairs;
+ * the pattern is matched case-insensitively against a real form field's
+ * label, so a stored "why anthropic" answer is only ever used verbatim, not
+ * generated on the fly.
+ */
+function ApplicantProfileSection() {
+  const [profile, setProfile] = useState<ApplicantProfile | null>(null);
+  const [saved, setSaved] = useState(false);
+  const [newPattern, setNewPattern] = useState('');
+  const [newAnswer, setNewAnswer] = useState('');
+
+  useEffect(() => { fetchApplicantProfile().then(setProfile).catch(() => setProfile(null)); }, []);
+
+  if (!profile) return <p className="loading">Caricamento…</p>;
+
+  async function save(patch: Partial<Omit<ApplicantProfile, 'userId' | 'customAnswers'>>) {
+    const next = { ...profile!, ...patch };
+    setProfile(next);
+    const result = await updateApplicantProfile(patch);
+    setProfile(result);
+    setSaved(true);
+    setTimeout(() => setSaved(false), 2000);
+  }
+
+  async function addCustomAnswer() {
+    if (!newPattern.trim() || !newAnswer.trim()) return;
+    const next: CustomAnswer[] = [...profile!.customAnswers, { questionPattern: newPattern.trim(), answer: newAnswer.trim() }];
+    const result = await updateApplicantProfile({ customAnswers: next });
+    setProfile(result);
+    setNewPattern('');
+    setNewAnswer('');
+  }
+
+  async function removeCustomAnswer(index: number) {
+    const next = profile!.customAnswers.filter((_, i) => i !== index);
+    const result = await updateApplicantProfile({ customAnswers: next });
+    setProfile(result);
+  }
+
+  return (
+    <div className="settings-section">
+      <h3>Profilo candidatura</h3>
+      <p className="settings-hint">
+        Usato solo per compilare automaticamente i campi noti di un modulo di candidatura reale
+        (Fase 7) — mai generato da un modello, solo copiato da qui. Un campo senza corrispondenza
+        resta vuoto e va completato a mano nella revisione.
+      </p>
+      <div className="settings-field">
+        <label>Telefono</label>
+        <input value={profile.phone ?? ''} onChange={(e) => save({ phone: e.target.value || null })} />
+      </div>
+      <div className="settings-field">
+        <label>LinkedIn</label>
+        <input value={profile.linkedinUrl ?? ''} onChange={(e) => save({ linkedinUrl: e.target.value || null })} />
+      </div>
+      <div className="settings-field">
+        <label>GitHub</label>
+        <input value={profile.githubUrl ?? ''} onChange={(e) => save({ githubUrl: e.target.value || null })} />
+      </div>
+      <div className="settings-field">
+        <label>Portfolio</label>
+        <input value={profile.portfolioUrl ?? ''} onChange={(e) => save({ portfolioUrl: e.target.value || null })} />
+      </div>
+      <div className="settings-field">
+        <label>Località</label>
+        <input value={profile.location ?? ''} onChange={(e) => save({ location: e.target.value || null })} />
+      </div>
+      <div className="settings-field">
+        <label>Permesso di lavoro / sponsorship</label>
+        <input value={profile.workAuthorization ?? ''} onChange={(e) => save({ workAuthorization: e.target.value || null })} />
+      </div>
+      <div className="settings-field">
+        <label>Preavviso (giorni)</label>
+        <input
+          type="number"
+          value={profile.noticePeriodDays ?? ''}
+          onChange={(e) => save({ noticePeriodDays: e.target.value === '' ? null : Number(e.target.value) })}
+        />
+      </div>
+      {saved && <span className="saved-note">Salvato ✓</span>}
+
+      <h4>Risposte standard</h4>
+      <p className="settings-hint">
+        Per domande aperte ricorrenti ("Why {'{'}Company{'}'}?", ecc.) — il pattern è confrontato
+        (sottostringa, case-insensitive) con l'etichetta reale del campo.
+      </p>
+      {profile.customAnswers.map((c, i) => (
+        <div key={i} className="custom-answer-row">
+          <strong>{c.questionPattern}</strong>
+          <span>{c.answer}</span>
+          <button type="button" className="link-btn" onClick={() => removeCustomAnswer(i)}>Rimuovi</button>
+        </div>
+      ))}
+      <div className="custom-answer-form">
+        <input placeholder="Pattern (es. 'why anthropic')" value={newPattern} onChange={(e) => setNewPattern(e.target.value)} />
+        <textarea placeholder="Risposta standard" value={newAnswer} onChange={(e) => setNewAnswer(e.target.value)} rows={2} />
+        <button type="button" className="link-btn" onClick={addCustomAnswer}>+ Aggiungi</button>
+      </div>
+    </div>
+  );
+}
+
 export function SettingsPage() {
   return (
     <div className="settings-page">
       <UserPrefsForm />
+      <DocumentsSection />
+      <ApplicantProfileSection />
       <SearchProfilesSection />
     </div>
   );

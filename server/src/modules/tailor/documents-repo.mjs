@@ -1,12 +1,12 @@
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, isNull } from 'drizzle-orm';
 import { db } from '../../db/client.mjs';
 import { documents } from '../../db/schema.mjs';
 
 /**
- * Every tailored document for one application (schema.mjs: applicationId
- * non-null = tailored, not canonical), newest first — an application can
- * accumulate more than one tailoring pass (e.g. a re-run after the JD
- * changed), and this app never deletes an old one implicitly.
+ * Every document for one application (schema.mjs: applicationId non-null =
+ * tailored, not canonical), newest first — an application can accumulate
+ * more than one tailoring pass (e.g. a re-run after the JD changed), and
+ * this app never deletes an old one implicitly.
  */
 export async function listDocumentsForApplication(userId, applicationId) {
   return db
@@ -16,10 +16,79 @@ export async function listDocumentsForApplication(userId, applicationId) {
     .orderBy(desc(documents.createdAt));
 }
 
-export async function createTailoredDocument(userId, applicationId, { kind, format, content }) {
+export async function createDocument(userId, { id, applicationId = null, kind, format, content = null, fileUrl = null }) {
   const [row] = await db
     .insert(documents)
-    .values({ userId, applicationId, kind, format, content })
+    // Only spread `id` when the caller supplies one (needed up front to
+    // compute a storage path before the insert) — an explicit `id: undefined`
+    // risks overriding the column's defaultRandom() with a literal NULL
+    // depending on the driver, so it's simplest to never pass the key at all
+    // in the common case.
+    .values({ ...(id ? { id } : {}), userId, applicationId, kind, format, content, fileUrl })
     .returning();
   return row;
+}
+
+/**
+ * Scoped lookup for one document — same (id, userId) pattern as
+ * applications/repo.mjs's getApplication, so another user's document 404s
+ * exactly like one that doesn't exist (D1).
+ */
+export async function getDocument(userId, documentId) {
+  const [row] = await db
+    .select()
+    .from(documents)
+    .where(and(eq(documents.id, documentId), eq(documents.userId, userId)))
+    .limit(1);
+  return row ?? null;
+}
+
+export class CanonicalDocumentNotFoundError extends Error {
+  constructor(userId, kind) {
+    super(`no canonical ${kind} document found for user ${userId} — upload one first (POST /tailor/${kind === 'cv' ? 'cv' : 'cover-letter'}/upload)`);
+    this.name = 'CanonicalDocumentNotFoundError';
+  }
+}
+
+/**
+ * The user's canonical uploaded document (applicationId IS NULL) — the
+ * per-user "source of truth" .tex CV or cover-letter bundle every
+ * application's tailoring starts from. Always format='latex': this fork
+ * only supports LaTeX uploads for now (no bring-your-own-HTML-template
+ * precedent existed in the CLI to port — see server/DECISIONS.md).
+ *
+ * @param {string} userId
+ * @param {'cv'|'cover_letter'} kind
+ * @throws {CanonicalDocumentNotFoundError}
+ */
+export async function getCanonicalDocument(userId, kind) {
+  const [row] = await db
+    .select()
+    .from(documents)
+    .where(and(
+      eq(documents.userId, userId),
+      eq(documents.kind, kind),
+      eq(documents.format, 'latex'),
+      isNull(documents.applicationId),
+    ))
+    .orderBy(desc(documents.createdAt))
+    .limit(1);
+  if (!row) throw new CanonicalDocumentNotFoundError(userId, kind);
+  return row;
+}
+
+/** Most recent tailored (applicationId-scoped) latex document of a given kind — the default source for a re-render/re-download when no documentId is given. */
+export async function getLatestTailoredDocument(userId, applicationId, kind) {
+  const [row] = await db
+    .select()
+    .from(documents)
+    .where(and(
+      eq(documents.userId, userId),
+      eq(documents.applicationId, applicationId),
+      eq(documents.kind, kind),
+      eq(documents.format, 'latex'),
+    ))
+    .orderBy(desc(documents.createdAt))
+    .limit(1);
+  return row ?? null;
 }
