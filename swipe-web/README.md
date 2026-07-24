@@ -124,6 +124,19 @@ error, check the terminal for the real port and update `AUTH_TRUSTED_ORIGINS` to
   Uploads use raw `fetch`+`FormData` (`uploadFormData` in `queries.ts`), not
   `apiFetch` — that helper always sets `content-type: application/json`, which would
   break a multipart request (the browser must set its own boundary header).
+- **"Oppure: CV già pronto (PDF)"** (Settings, later session — roadmap Fase 6.3's path (a)):
+  a second, independent upload control next to the `.tex` CV one, for a user whose CV is
+  already a finished PDF with no `.tex` source to tailor. `POST /tailor/cv/upload-pdf`
+  stores it as the canonical CV (mutually exclusive with the `.tex` one — whichever was
+  uploaded most recently wins, `server/README.md`'s `modules/tailor`). On the Tracker,
+  clicking "Tailor CV" against a PDF-as-is canonical CV still works (still attaches a
+  per-application copy, still offers a real download link) but returns `tailored: false`
+  and no LLM call is made — `TailorActions` renders a `📎 PDF usato così com'è` note (with
+  a `title` tooltip explaining why) in place of "📝 Vedi differenze" for that result, since
+  there's no text to diff against. `fetchCanonicalCv`'s return type became a
+  `CanonicalCvDetail` union (`format: 'latex' | 'pdf_uploaded'`) and `openDiff` narrows on it
+  defensively before touching `.content`, even though the diff button is never rendered for
+  a `pdf_uploaded` result in normal use.
 - **"📝 Vedi differenze"** (`components/DiffModal.tsx`, same-day continuation) — appears next
   to each tailor result once one exists, opening a before/after view of the canonical document
   the user uploaded vs. what this application's tailoring actually changed. A raw line diff
@@ -384,6 +397,34 @@ the diff view — a real tailored response needs a live `ANTHROPIC_API_KEY`): th
 the correct count and the correct tooltip text (read directly from the DOM's `title` attribute, not
 just visually), zero console errors, and reloading the page (restoring the real `fetch`) left the
 rest of the Tracker working normally. `tsc -b` and `oxlint` both pass clean on the changed files.
+
+## Verified (PDF-as-is canonical CV — later session, roadmap Fase 6.3 path (a))
+
+`server/` gained `POST /tailor/cv/upload-pdf` and a `getCanonicalDocument` that accepts either a
+`.tex` or a `pdf_uploaded` canonical CV (most-recent-wins). Driven end-to-end against the real dev
+server (`npm run dev`, real Postgres) with real `curl` requests (file-picker interaction still
+isn't automatable with the browser tool available here — same known limitation as the `.tex`
+upload): a non-PDF upload correctly rejected `422`, a real (magic-byte-valid) PDF accepted and
+`GET /tailor/cv/canonical` reflecting `format: "pdf_uploaded"`, `POST /tailor/<id>/cv` against a
+real tracked application (Anthropic, from the dev seed) returning `tailored: false` with no LLM
+call, and the resulting per-application document downloading as real PDF bytes via the existing
+file route. Then a real browser session: Impostazioni shows the new "Oppure: CV già pronto (PDF)"
+upload control correctly, and the Tracker's "Tailor CV" on that application renders the real
+`⬇️ PDF` download button plus `📎 PDF usato così com'è` in place of `📝 Vedi differenze` (with the
+expected `title` tooltip) — zero console errors both times. Test documents created during this
+verification (one canonical + two per-application, the second from re-triggering tailoring in the
+browser after the first `curl` test) were deleted afterward, restoring the dev user's `.tex` CV as
+the canonical one again.
+
+**A real operational bug caught during this verification, not a code bug:** the server process
+actually listening on `:3000` had been started with `node src/app.mjs` directly (no `--watch`) in
+an earlier session, so none of this session's backend edits — including several commits' worth
+before this feature — were ever live. The first `curl` against the new route returned a genuine
+Fastify `404 Route not found`, not an application error, because the route plainly didn't exist in
+the running process. Confirmed via `Get-NetTCPConnection`/`Get-CimInstance Win32_Process` (which
+port-3000 PID was actually listening, and its exact command line), not assumed from the npm script
+name — the same "verify with `ps`/`lsof`, don't trust the startup log" lesson a previous session
+already learned the hard way (see `server/README.md`), now hit again from a different cause.
 
 ## What's not here yet (honest gaps, not silent ones)
 

@@ -1,4 +1,6 @@
-import { and, desc, eq, isNull } from 'drizzle-orm';
+import {
+  and, desc, eq, inArray, isNull,
+} from 'drizzle-orm';
 import { db } from '../../db/client.mjs';
 import { documents } from '../../db/schema.mjs';
 
@@ -50,12 +52,22 @@ export class CanonicalDocumentNotFoundError extends Error {
   }
 }
 
+// CV canonical documents come in two mutually-exclusive shapes: a
+// tailorable `.tex` upload (format='latex') or a ready-made PDF the user
+// wants attached as-is, no tailoring attempted (format='pdf_uploaded' —
+// roadmap Fase 6.3's path (a), see run-cv-tailor.mjs's
+// attachUploadedCvPdf). Cover letters have no PDF-as-is equivalent (the
+// per-application info.tex fields always need patching), so they stay
+// 'latex'-only.
+const CANONICAL_FORMATS_BY_KIND = { cv: ['latex', 'pdf_uploaded'], cover_letter: ['latex'] };
+
 /**
  * The user's canonical uploaded document (applicationId IS NULL) — the
- * per-user "source of truth" .tex CV or cover-letter bundle every
- * application's tailoring starts from. Always format='latex': this fork
- * only supports LaTeX uploads for now (no bring-your-own-HTML-template
- * precedent existed in the CLI to port — see server/DECISIONS.md).
+ * per-user "source of truth" every application's tailoring starts from.
+ * Whichever canonical CV was uploaded most recently wins if a user
+ * switches between the two shapes (same "most recent row wins" pattern as
+ * getLatestTailoredDocument below) — only one canonical CV is meaningful
+ * at a time, product-wise.
  *
  * @param {string} userId
  * @param {'cv'|'cover_letter'} kind
@@ -68,7 +80,7 @@ export async function getCanonicalDocument(userId, kind) {
     .where(and(
       eq(documents.userId, userId),
       eq(documents.kind, kind),
-      eq(documents.format, 'latex'),
+      inArray(documents.format, CANONICAL_FORMATS_BY_KIND[kind]),
       isNull(documents.applicationId),
     ))
     .orderBy(desc(documents.createdAt))

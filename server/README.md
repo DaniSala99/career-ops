@@ -868,6 +868,76 @@ curl -b session.txt -X POST http://localhost:3000/tailor/<applicationId>/cv
 #  "droppedSlots": [{"id": "...", "reason": "..."}], "compile": {"compiled": bool, ...}}
 ```
 
+#### CV — percorso (a): PDF già pronto, nessun tailoring (`uploadCanonicalCvPdf`)
+
+Chiude uno dei gap espliciti lasciati aperti dalla ricostruzione D8 (roadmap Fase 6.3): un utente
+il cui CV è già un PDF finito, senza sorgente `.tex`, non ha nulla da "estrarre" — questo percorso
+lo salva come documento canonico nella sua stessa forma (`cvFormatEnum` include `pdf_uploaded` fin
+dalla migration originale, mai collegato a una route finché non è stato costruito questo percorso).
+Solo un controllo economico sui magic byte (`%PDF-`), stesso spirito "mai un successo finto" di
+ogni altro upload qui — non una validazione strutturale completa del PDF.
+
+**`getCanonicalDocument(userId, 'cv')` ora accetta sia `format='latex'` sia `format='pdf_uploaded'`**
+(`documents-repo.mjs`), tornando la riga più recente delle due — i due percorsi sono **mutuamente
+esclusivi**: un secondo upload (di qualsiasi tipo) diventa il nuovo canonico, non si affianca al
+precedente. Percorso (b) del piano originale ("importa il mio PDF" → parsing verso un canonico
+markdown/`.tex` → review obbligatoria) resta **non costruito** — è una feature diversa e più
+rischiosa (accuratezza del parsing), questo percorso implementa solo (a).
+
+**`tailorCvForApplication` rileva il canonico PDF e si ferma prima della pipeline LLM**: nessuna
+chiamata al modello, nessun costo, nessuna compilazione — copia semplicemente i byte del PDF
+canonico in un nuovo documento per-application (stesso principio "ogni application conserva
+esattamente cosa è stato usato" del percorso `.tex`, così un futuro re-upload del canonico non
+altera silenziosamente cosa mostra un'application già "tailorizzata"). La risposta include
+`tailored: false` e un `reason` leggibile, cosa che il frontend usa per nascondere "Vedi differenze"
+(non c'è testo da confrontare) e mostrare invece "📎 PDF usato così com'è".
+
+`run-cover-letter-tailor.mjs`'s cross-check anti-fabbricazione contro il CV canonico ora controlla
+`canonicalCv.content` prima di chiamare `classifySkillGaps` — un canonico `pdf_uploaded` ha
+`content: null`, e prima di questa correzione avrebbe fatto crashare quella chiamata invece di
+degradare come già faceva per "nessun CV caricato affatto".
+
+```bash
+curl -b session.txt -X POST http://localhost:3000/tailor/cv/upload-pdf -F "file=@resume.pdf"
+curl -b session.txt -X POST http://localhost:3000/tailor/<applicationId>/cv
+# {"document": {...}, "tailored": false, "reason": "canonical CV is a ready-made PDF...",
+#  "patchedSlotCount": 0, "model": null, "costUsd": 0, "compile": {"compiled": true, "pdfDocument": {...}}}
+```
+
+**Verificato end-to-end contro Postgres reale, in tre metà:**
+- **Meccanica pura, monkey-patch-free** (uno script temporaneo, non committato, stessa convenzione
+  usata per il retry-loop del budget sopra): rifiuto di un upload non-PDF (`InvalidPdfError`),
+  upload accettato e `getCanonicalDocument` che lo trova, `tailorCvForApplication` che ritorna
+  `tailored: false`/`costUsd: 0`/`model: null` **senza mai toccare l'SDK Anthropic** (nessun
+  monkey-patch necessario in questo scenario — la prova stessa che il percorso LLM non viene
+  attraversato), il documento per-application distinto dal canonico, e "l'upload più recente vince"
+  verificato caricando un secondo PDF. Tutti **PASS**.
+- **Guardrail cover letter con un canonico PDF**: un secondo script temporaneo (SDK Anthropic
+  monkey-patchato solo per questo, dato che il tailoring della cover letter *fa* una chiamata LLM)
+  ha confermato che `tailorCoverLetterForApplication` non crasha più e completa normalmente con un
+  canonico CV `pdf_uploaded` — prima della correzione a `content` questo avrebbe lanciato
+  un'eccezione non gestita dentro `classifySkillGaps`.
+- **Dal vivo contro il server reale** (non uno script): `curl` reali contro il dev server —
+  rifiuto `422` di un file non-PDF, upload accettato, `GET /tailor/cv/canonical` che riflette
+  `format: "pdf_uploaded"`, `POST /tailor/<applicationId>/cv` su un'application reale (Anthropic,
+  dal seed di sviluppo) con la risposta `tailored: false` esatta, e il documento per-application
+  risultante scaricabile via la route file esistente (byte reali `%PDF-...` confermati). **Nota
+  operativa, non un bug del codice:** durante questa verifica il processo server su `:3000` si è
+  scoperto essere partito senza `--watch` (avviato con `npm run start`/`node src/app.mjs` diretto
+  in una sessione precedente) — nessuna delle modifiche di questa sessione era effettivamente
+  live finché non è stato killato e riavviato con `npm run dev`. Stesso promemoria già scritto in
+  una sessione precedente ("verificare sempre `ps`/`lsof`, non solo il log di avvio") — qui
+  riconfermato con un caso concreto: il primo tentativo di `curl` ha dato un genuino `404 Route not
+  found`, non un errore applicativo, perché la route letteralmente non esisteva nel processo in
+  esecuzione.
+- **Frontend** (`swipe-web/`), verificato con un browser reale: la nuova sezione "Oppure: CV già
+  pronto (PDF)" in Impostazioni renderizza correttamente; nel Tracker, "Tailor CV" su
+  un'application il cui canonico è un PDF mostra il pulsante di download reale più la nota
+  "📎 PDF usato così com'è" (con tooltip) al posto di "📝 Vedi differenze" — zero errori console.
+  I documenti di test creati durante questa verifica (canonico + due per-application) sono stati
+  ripuliti dal database al termine, ripristinando il CV `.tex` esistente dell'utente di sviluppo
+  come canonico più recente.
+
 #### Cover letter (`run-cover-letter-tailor.mjs`)
 
 **Upload** (`uploadCanonicalCoverLetter`): richiede i tre file a nome fisso `main.tex`/`info.tex`/
@@ -1214,9 +1284,28 @@ route reale sopra queste tabelle.
       per il dettaglio. Frontend (`swipe-web/`'s `TrackerPage.tsx`): un badge ⚠️ con tooltip mostra
       gli slot scartati quando presenti, verificato con un browser reale (`window.fetch`
       monkey-patchato per la sola chiamata di tailoring, stesso trucco già usato per la vista diff).
-- [ ] Tutto il resto oltre la Fase 7: ingestione CV caricato in PDF (percorso diverso
-      dall'upload `.tex`), invio candidatura con conferma esplicita, Fase 9 (hardening/deploy) —
-      vedi [ROADMAP-APP.md](../ROADMAP-APP.md)
+- [x] Fase 6, ingestione CV in PDF — solo percorso (a) ("usa il mio PDF così com'è"):
+      `uploadCanonicalCvPdf` salva un PDF già pronto come documento canonico (solo un controllo sui
+      magic byte `%PDF-`, nessuna validazione strutturale completa); `getCanonicalDocument`
+      esteso ad accettare sia `latex` sia `pdf_uploaded` per kind='cv' (l'upload più recente vince,
+      i due percorsi sono mutuamente esclusivi, invariato per la cover letter); `tailorCvForApplication`
+      rileva un canonico `pdf_uploaded` e si ferma **prima** della pipeline LLM — nessuna chiamata
+      al modello, costo zero, copia semplicemente i byte in un nuovo documento per-application
+      (`tailored: false` + `reason` nella risposta). Corretto anche un crash latente nel guardrail
+      della cover letter (`classifySkillGaps(jdSkills, null)` se il canonico CV era un
+      `pdf_uploaded` con `content: null`) con un controllo esplicito, stesso degradamento onesto già
+      esistente per "nessun CV caricato affatto". Percorso (b) (parsing di un PDF verso un canonico
+      modificabile) resta deliberatamente non costruito — più rischioso, feature diversa. Verificato
+      in tre metà: meccanica pura contro Postgres reale (upload/rifiuto, "il più recente vince",
+      short-circuit senza toccare l'SDK Anthropic), il fix del guardrail cover letter (con l'SDK
+      Anthropic monkey-patchato, dato che quel percorso *fa* una chiamata LLM), e dal vivo via
+      `curl` contro il server di sviluppo reale + un browser reale per la UI (nuova sezione upload
+      in Impostazioni, nota "📎 PDF usato così com'è" al posto della vista diff nel Tracker) — vedi
+      `modules/tailor` sopra per il dettaglio completo, incluso un promemoria operativo reale
+      (processo server partito senza `--watch` da una sessione precedente, inizialmente mascherando
+      la verifica).
+- [ ] Tutto il resto oltre la Fase 7: invio candidatura con conferma esplicita,
+      Fase 9 (hardening/deploy) — vedi [ROADMAP-APP.md](../ROADMAP-APP.md)
 
 ## Vulnerabilità note (npm audit)
 

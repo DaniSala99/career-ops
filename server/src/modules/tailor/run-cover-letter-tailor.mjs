@@ -121,15 +121,20 @@ export async function tailorCoverLetterForApplication(userId, applicationId) {
   const perApplicationSlots = manifest.slots.filter((s) => s.kind === 'per-application');
   const bodySlot = manifest.slots.find((s) => s.id === 'body');
 
-  // Guardrail source: the canonical CV, when one has been uploaded — the
-  // same cross-check modes/cover-letter-tex.md itself recommends ("if cv.md
-  // exists, cross-check claims against it"). A user might have a cover
-  // letter without a CV uploaded yet; degrade gracefully rather than block.
+  // Guardrail source: the canonical CV, when one has been uploaded AND has
+  // text content to cross-check against — the same cross-check
+  // modes/cover-letter-tex.md itself recommends ("if cv.md exists,
+  // cross-check claims against it"). A user might have a cover letter
+  // without a CV uploaded yet, or a PDF-as-is canonical CV with no
+  // extractable text (run-cv-tailor.mjs's uploadCanonicalCvPdf,
+  // content=null) — degrade gracefully rather than block in either case.
   let skillGaps = { gap: [] };
   try {
     const canonicalCv = await getCanonicalDocument(userId, 'cv');
-    const jdSkills = extractJdSkills(jdText);
-    skillGaps = classifySkillGaps(jdSkills, canonicalCv.content);
+    if (canonicalCv.content) {
+      const jdSkills = extractJdSkills(jdText);
+      skillGaps = classifySkillGaps(jdSkills, canonicalCv.content);
+    }
   } catch (err) {
     if (!(err instanceof CanonicalDocumentNotFoundError)) throw err;
   }

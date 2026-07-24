@@ -53,8 +53,12 @@ interface TailorOutcome {
   kind: 'cv' | 'cover_letter';
   compile: CompileResult;
   documentId: string;
-  content?: string; // populated for 'cv' (the patched .tex) — cover-letter content is fetched on demand for the diff view
+  content?: string | null; // populated for 'cv' (the patched .tex) — null for a path-(a) PDF-as-is result; cover-letter content is fetched on demand for the diff view
   droppedSlots?: { id: string; reason: string }[]; // 'cv' only — slots the budget-retry loop couldn't fit, left unpatched
+  // false only when the canonical CV is a path-(a) PDF-as-is upload (no
+  // prose to tailor, no LLM call) — see server/README.md's modules/tailor.
+  tailored?: boolean;
+  reason?: string;
 }
 
 interface DiffSection { label: string; oldText: string; newText: string; }
@@ -120,14 +124,17 @@ export function TrackerPage() {
       const result = kind === 'cv'
         ? await tailorCvForApplication(applicationId)
         : await tailorCoverLetterForApplication(applicationId);
+      const cvResult = kind === 'cv' ? (result as Awaited<ReturnType<typeof tailorCvForApplication>>) : null;
       setTailorResults((current) => ({
         ...current,
         [key]: {
           kind,
           compile: result.compile,
           documentId: result.document.id,
-          content: kind === 'cv' ? (result as Awaited<ReturnType<typeof tailorCvForApplication>>).document.content : undefined,
-          droppedSlots: kind === 'cv' ? (result as Awaited<ReturnType<typeof tailorCvForApplication>>).droppedSlots : undefined,
+          content: cvResult?.document.content,
+          droppedSlots: cvResult?.droppedSlots,
+          tailored: cvResult?.tailored,
+          reason: cvResult?.reason,
         },
       }));
     } catch (err) {
@@ -150,6 +157,13 @@ export function TrackerPage() {
     try {
       if (kind === 'cv') {
         const canonical = await fetchCanonicalCv();
+        if (canonical.format === 'pdf_uploaded') {
+          // No text to diff — this branch shouldn't be reachable (the diff
+          // button is hidden for a tailored:false result), but stay honest
+          // rather than showing an empty/misleading diff if it ever is.
+          setTailorErrors((current) => ({ ...current, [key]: 'CV canonico è un PDF caricato così com\'è — nessun testo da confrontare' }));
+          return;
+        }
         setDiff({
           title: `CV — ${company}`,
           sections: [{ label: 'CV (.tex)', oldText: canonical.content, newText: result.content ?? '' }],
@@ -438,21 +452,30 @@ function TailorActions({
                 ) : (
                   <span className="tailor-error">{result.compile.error || 'Compilazione non riuscita'}</span>
                 )}
-                <button
-                  type="button"
-                  className="link-btn"
-                  disabled={diffLoading === key}
-                  onClick={() => onOpenDiff(applicationId, kind, company)}
-                >
-                  {diffLoading === key ? 'Carico…' : '📝 Vedi differenze'}
-                </button>
-                {result.droppedSlots && result.droppedSlots.length > 0 && (
-                  <span
-                    className="tailor-warning"
-                    title={result.droppedSlots.map((d) => d.reason).join('\n')}
-                  >
-                    ⚠️ {result.droppedSlots.length} {result.droppedSlots.length === 1 ? 'sezione lasciata' : 'sezioni lasciate'} invariata (budget)
-                  </span>
+                {result.tailored === false ? (
+                  // Path (a), roadmap Fase 6.3: a ready-made PDF canonical CV
+                  // has no prose to diff against — the diff view only applies
+                  // to the tailorable .tex path.
+                  <span className="tailor-hint" title={result.reason}>📎 PDF usato così com'è</span>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className="link-btn"
+                      disabled={diffLoading === key}
+                      onClick={() => onOpenDiff(applicationId, kind, company)}
+                    >
+                      {diffLoading === key ? 'Carico…' : '📝 Vedi differenze'}
+                    </button>
+                    {result.droppedSlots && result.droppedSlots.length > 0 && (
+                      <span
+                        className="tailor-warning"
+                        title={result.droppedSlots.map((d) => d.reason).join('\n')}
+                      >
+                        ⚠️ {result.droppedSlots.length} {result.droppedSlots.length === 1 ? 'sezione lasciata' : 'sezioni lasciate'} invariata (budget)
+                      </span>
+                    )}
+                  </>
                 )}
               </>
             )}

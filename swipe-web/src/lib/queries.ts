@@ -88,6 +88,20 @@ export interface CanonicalCvInfo {
   createdAt: string;
 }
 
+// Roadmap Fase 6.3's path (a): a ready-made PDF with nothing to tailor,
+// stored canonical as-is (server/README.md's modules/tailor, "no prose to
+// patch"). Kept separate from CanonicalCvInfo (the .tex upload response)
+// since there's no family/slotCount for a PDF.
+export interface CanonicalCvPdfInfo {
+  id: string;
+  format: 'pdf_uploaded';
+  createdAt: string;
+}
+
+export type CanonicalCvDetail =
+  | { id: string; format: 'latex'; content: string; family: string | null; createdAt: string }
+  | { id: string; format: 'pdf_uploaded'; createdAt: string };
+
 export interface CanonicalCoverLetterInfo {
   id: string;
   files: string[];
@@ -103,9 +117,14 @@ export interface CompileResult {
 }
 
 export interface CvTailorResult {
-  document: { id: string; content: string };
+  document: { id: string; content: string | null };
+  // false only for a path-(a) PDF-as-is canonical CV (server/README.md's
+  // modules/tailor) — every other field below is meaningless in that case
+  // (no LLM call was made, nothing was patched).
+  tailored?: boolean;
+  reason?: string;
   patchedSlotCount: number;
-  model?: string;
+  model?: string | null;
   costUsd?: number | null;
   budgetRetries?: number;
   droppedSlots?: { id: string; reason: string }[];
@@ -142,6 +161,12 @@ export function uploadCanonicalCv(file: File): Promise<CanonicalCvInfo> {
   return uploadFormData<CanonicalCvInfo>('/tailor/cv/upload', form);
 }
 
+export function uploadCanonicalCvPdf(file: File): Promise<CanonicalCvPdfInfo> {
+  const form = new FormData();
+  form.set('file', file);
+  return uploadFormData<CanonicalCvPdfInfo>('/tailor/cv/upload-pdf', form);
+}
+
 export function uploadCanonicalCoverLetter(main: File, info: File, body: File, extraAssets: File[] = []): Promise<CanonicalCoverLetterInfo> {
   const form = new FormData();
   form.set('main', main);
@@ -163,7 +188,7 @@ export function tailorCoverLetterForApplication(applicationId: string): Promise<
 // a tailored document) — fetches the canonical source plus the tailored bundle's
 // individual files so the UI can diff them client-side (jsdiff), no new backend
 // diffing logic needed.
-export function fetchCanonicalCv(): Promise<{ id: string; content: string; family: string | null; createdAt: string }> {
+export function fetchCanonicalCv(): Promise<CanonicalCvDetail> {
   return apiFetch('/tailor/cv/canonical');
 }
 

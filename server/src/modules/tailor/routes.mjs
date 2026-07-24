@@ -1,8 +1,10 @@
 import { requireAuth } from '../auth/require-auth.mjs';
 import {
   uploadCanonicalCv,
+  uploadCanonicalCvPdf,
   tailorCvForApplication,
   UnsupportedLatexLayoutError,
+  InvalidPdfError,
   StructuringError as CvStructuringError,
   FabricationGuardrailError as CvFabricationGuardrailError,
 } from './run-cv-tailor.mjs';
@@ -34,8 +36,12 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
  * CV:
  *   POST /cv/upload — multipart, field "file" — validates the layout family
  *     (resumeSubheading/tabularx-itemize/luxsleekCV) and stores it canonical.
+ *   POST /cv/upload-pdf — multipart, field "file" — roadmap Fase 6.3's path
+ *     (a): a ready-made PDF with nothing to tailor, stored canonical as-is.
  *   POST /:applicationId/cv — tailors the canonical .tex in place for one
- *     application (run-cv-tailor.mjs), compiles it, returns the result.
+ *     application (run-cv-tailor.mjs), compiles it, returns the result — or,
+ *     if the canonical CV is a path-(a) PDF, just attaches it unchanged
+ *     (`tailored: false` in the response, no LLM call).
  *
  * Cover letter:
  *   POST /cover-letter/upload — multipart, fields "main"/"info"/"body" (+ any
@@ -61,6 +67,7 @@ export default async function tailorRoutes(app) {
     if (
       err instanceof InsufficientJdError
       || err instanceof UnsupportedLatexLayoutError
+      || err instanceof InvalidPdfError
       || err instanceof MissingBundleFilesError
       || err instanceof CvStructuringError
       || err instanceof CoverLetterStructuringError
@@ -86,7 +93,12 @@ export default async function tailorRoutes(app) {
 
   app.get('/cv/canonical', async (request) => {
     const doc = await getCanonicalDocument(request.userId, 'cv');
-    return { id: doc.id, content: doc.content, family: detectFamily(doc.content), createdAt: doc.createdAt };
+    if (doc.format === 'pdf_uploaded') {
+      // No text content to diff — the frontend's diff view only applies to
+      // the tailorable .tex path (see swipe-web/README.md).
+      return { id: doc.id, format: 'pdf_uploaded', createdAt: doc.createdAt };
+    }
+    return { id: doc.id, format: 'latex', content: doc.content, family: detectFamily(doc.content), createdAt: doc.createdAt };
   });
 
   app.get('/cover-letter/canonical', async (request) => {
@@ -108,6 +120,18 @@ export default async function tailorRoutes(app) {
     const result = await uploadCanonicalCv(request.userId, buffer.toString('utf-8'));
     reply.code(201);
     return result;
+  });
+
+  app.post('/cv/upload-pdf', async (request, reply) => {
+    const data = await request.file();
+    if (!data) {
+      reply.code(400);
+      return { error: 'multipart field "file" (a PDF) is required' };
+    }
+    const buffer = await data.toBuffer();
+    const document = await uploadCanonicalCvPdf(request.userId, buffer);
+    reply.code(201);
+    return { id: document.id, format: 'pdf_uploaded', createdAt: document.createdAt };
   });
 
   app.post('/:applicationId/cv', async (request, reply) => {

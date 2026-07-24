@@ -14,7 +14,7 @@ import { compileLatexFile } from '../../../../generate-latex.mjs';
 import { checkNoFabrication } from './guardrail.mjs';
 import { buildCvPatchPrompt, buildCvPatchRetryPrompt } from './latex-cv-prompt.mjs';
 import { createDocument, getCanonicalDocument, getLatestTailoredDocument } from './documents-repo.mjs';
-import { saveFile } from '../../lib/file-storage.mjs';
+import { saveFile, readStoredFile } from '../../lib/file-storage.mjs';
 import { ApplicationNotFoundError, InsufficientJdError } from './errors.mjs';
 
 const MIN_JD_LENGTH = 200;
@@ -50,6 +50,13 @@ export class RenderEngineError extends Error {
   }
 }
 
+export class InvalidPdfError extends Error {
+  constructor() {
+    super('the uploaded file is not a valid PDF (missing the %PDF- header)');
+    this.name = 'InvalidPdfError';
+  }
+}
+
 /**
  * Validates and stores the user's own .tex CV as their canonical document
  * (applicationId=null) — the source every application's tailoring starts
@@ -69,6 +76,28 @@ export async function uploadCanonicalCv(userId, texContent) {
 }
 
 /**
+ * Roadmap Fase 6.3's path (a): "use my PDF as-is" — for a user whose CV is
+ * already a finished PDF with nothing to extract/patch (no .tex source).
+ * Stored as its own canonical shape (format='pdf_uploaded', content=null,
+ * see the cvFormatEnum comment in schema.mjs) rather than parsed into a
+ * tailorable document — path (b) ("import my PDF" -> canonical markdown ->
+ * re-render) is a different, riskier feature this does not attempt (parsing
+ * accuracy, mandatory review of extracted content — see ROADMAP-APP.md's
+ * Fase 6.3). Only a cheap magic-byte sanity check, same "never fake success"
+ * spirit as every other upload path here — not a full PDF structure
+ * validation.
+ */
+export async function uploadCanonicalCvPdf(userId, buffer) {
+  if (buffer.subarray(0, 5).toString('latin1') !== '%PDF-') {
+    throw new InvalidPdfError();
+  }
+  const docId = randomUUID();
+  const storageRelPath = `${userId}/canonical/cv-pdf/${docId}.pdf`;
+  await saveFile(storageRelPath, buffer);
+  return createDocument(userId, { id: docId, kind: 'cv', format: 'pdf_uploaded', fileUrl: storageRelPath });
+}
+
+/**
  * Tailors the user's canonical .tex CV in place for one application: only
  * the extracted prose slots are patched (never preamble/macros/structure),
  * within the same ±5-character graphics-safety budget
@@ -77,6 +106,10 @@ export async function uploadCanonicalCv(userId, texContent) {
  * arbitrary template, not the built-in career-ops one, so the built-in
  * template's structural validation doesn't apply here — same distinction
  * generate-latex.mjs's own --compile-only flag makes for latex-tex mode).
+ *
+ * If the canonical CV is a ready-made PDF instead (uploadCanonicalCvPdf,
+ * path (a) above), there is no prose to tailor at all — delegates to
+ * attachUploadedCvPdf, which skips the JD/LLM/compile pipeline entirely.
  */
 export async function tailorCvForApplication(userId, applicationId) {
   const application = await getApplication(userId, applicationId);
@@ -85,12 +118,16 @@ export async function tailorCvForApplication(userId, applicationId) {
   const job = await getJobById(application.jobId);
   if (!job) throw new ApplicationNotFoundError(applicationId);
 
+  const canonical = await getCanonicalDocument(userId, 'cv');
+  if (canonical.format === 'pdf_uploaded') {
+    return attachUploadedCvPdf(userId, applicationId, canonical);
+  }
+
   const jdText = (job.descriptionRaw ?? '').trim();
   if (jdText.length < MIN_JD_LENGTH) {
     throw new InsufficientJdError(job.id, jdText.length);
   }
 
-  const canonical = await getCanonicalDocument(userId, 'cv');
   const family = detectFamily(canonical.content);
   if (!family) throw new UnsupportedLatexLayoutError(); // defensive — upload already validated this
 
@@ -176,12 +213,48 @@ export async function tailorCvForApplication(userId, applicationId) {
 
   return {
     document,
+    tailored: true,
     patchedSlotCount: patches.length,
     model,
     costUsd: totalCostUsd,
     budgetRetries,
     droppedSlots,
     compile,
+  };
+}
+
+/**
+ * The PDF-as-is path (a): copies the canonical PDF's bytes into a new
+ * per-application document rather than pointing at the canonical file
+ * directly — same "every application keeps exactly what was used, forever"
+ * principle compileTexAndStore follows for the tailored-LaTeX path (see
+ * ROADMAP-APP.md's Fase 6.6 on document versioning), so a later edit/re-
+ * upload of the canonical CV never silently changes what an already-
+ * "tailored" application shows.
+ */
+async function attachUploadedCvPdf(userId, applicationId, canonical) {
+  const buffer = await readStoredFile(canonical.fileUrl);
+  const pdfDocId = randomUUID();
+  const storageRelPath = `${userId}/${applicationId}/${pdfDocId}.pdf`;
+  await saveFile(storageRelPath, buffer);
+  const pdfDocument = await createDocument(userId, {
+    id: pdfDocId,
+    applicationId,
+    kind: 'cv',
+    format: 'pdf_uploaded',
+    fileUrl: storageRelPath,
+  });
+
+  return {
+    document: pdfDocument,
+    tailored: false,
+    reason: 'canonical CV is a ready-made PDF you uploaded as-is — nothing to tailor, attached unchanged',
+    patchedSlotCount: 0,
+    model: null,
+    costUsd: 0,
+    budgetRetries: 0,
+    droppedSlots: [],
+    compile: { compiled: true, pdfDocument },
   };
 }
 

@@ -113,17 +113,31 @@ made (D1-D5+).
    touched. See `ROADMAP-APP-V2.md` for the consolidated, up-to-date state/decisions/open-doubts
    audit and the reordered next-steps plan — check it (and both READMEs) fresh each session rather
    than trusting this note, since those are the one place this can't silently drift.
-   **A later session closed one of Fase 6's two remaining gaps**: `tailorCvForApplication` no
-   longer fails outright the first time a proposed CV patch breaks the ±5-character budget — it
-   retries just the violating slot(s) with the model (up to twice) and, if a slot still can't fit,
-   drops only that slot (keeping the user's original wording) instead of failing the whole
-   tailoring, reported transparently via a new `droppedSlots` field. Verified end-to-end against
-   real Postgres with the Anthropic SDK's network call monkey-patched (not just the usual 401
-   boundary — this needed the model's actual *response content* under control, across three
-   scenarios: retry succeeds within budget, retries exhausted and the slot is dropped, retry omits
-   the slot and it's treated as "leave unchanged" — all three passed). `swipe-web/`'s Tracker shows
-   a ⚠️ badge with a tooltip when a tailoring result includes dropped slots, verified with a real
-   browser session. HTML upload remains the one open Fase 6 gap.
+   **A later session closed two more of Fase 6's remaining gaps.** First, the CV budget-retry gap:
+   `tailorCvForApplication` no longer fails outright the first time a proposed CV patch breaks the
+   ±5-character budget — it retries just the violating slot(s) with the model (up to twice) and, if
+   a slot still can't fit, drops only that slot (keeping the user's original wording) instead of
+   failing the whole tailoring, reported transparently via a new `droppedSlots` field. Verified
+   end-to-end against real Postgres with the Anthropic SDK's network call monkey-patched (not just
+   the usual 401 boundary — this needed the model's actual *response content* under control, across
+   three scenarios: retry succeeds within budget, retries exhausted and the slot is dropped, retry
+   omits the slot and it's treated as "leave unchanged" — all three passed). `swipe-web/`'s Tracker
+   shows a ⚠️ badge with a tooltip when a tailoring result includes dropped slots. Second, in the
+   same continuation, PDF CV ingestion's path (a) — "use my PDF as-is" — from the original roadmap's
+   Fase 6.3: `uploadCanonicalCvPdf` stores a ready-made PDF as the canonical CV (mutually exclusive
+   with the `.tex` upload — most recent wins), and `tailorCvForApplication` detects it and
+   short-circuits before the LLM pipeline entirely (`tailored: false`, zero cost, the PDF just
+   copied per-application) — `swipe-web/`'s Tracker shows a `📎 PDF usato così com'è` note in place
+   of the diff button for that result. This also caught and fixed a latent crash: the cover letter's
+   guardrail cross-check called `classifySkillGaps(jdSkills, null)` when the canonical CV was a
+   PDF (`content: null`), now guarded the same way "no CV uploaded at all" already was. Verified
+   end-to-end against real Postgres, plus live via `curl` against the actual dev server and a real
+   browser session for the UI — which caught a real operational issue along the way: the server
+   process actually listening on `:3000` had been started without `--watch` in an earlier session,
+   so none of this session's edits (including the retry-loop work above) were ever live until it
+   was found and restarted — see `server/README.md`'s `modules/tailor` for the full story. Only two
+   Fase 6 gaps remain open: HTML upload, and PDF ingestion's path (b) (parsing a PDF into an
+   editable canonical document — a different, riskier feature, deliberately not attempted).
 
 Note: this section lives in `CLAUDE.md` (not `modes/_custom.md`) specifically so it travels with
 `git clone`/Codespaces — `modes/_custom.md` is gitignored (local-machine-only by design, see its

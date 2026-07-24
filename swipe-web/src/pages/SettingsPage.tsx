@@ -7,6 +7,7 @@ import {
   updateMe,
   updateSearchProfile,
   uploadCanonicalCv,
+  uploadCanonicalCvPdf,
   uploadCanonicalCoverLetter,
   fetchApplicantProfile,
   updateApplicantProfile,
@@ -185,6 +186,15 @@ function DocumentsSection() {
   const [cvUploading, setCvUploading] = useState(false);
   const cvInputRef = useRef<HTMLInputElement>(null);
 
+  // Roadmap Fase 6.3's path (a): a ready-made PDF with nothing to tailor —
+  // an alternative to the .tex upload above, not a supplement to it (the
+  // backend treats whichever canonical CV was uploaded most recently as
+  // THE canonical one, see server/README.md's modules/tailor).
+  const [cvPdfInfo, setCvPdfInfo] = useState<{ createdAt: string } | null>(null);
+  const [cvPdfError, setCvPdfError] = useState<string | null>(null);
+  const [cvPdfUploading, setCvPdfUploading] = useState(false);
+  const cvPdfInputRef = useRef<HTMLInputElement>(null);
+
   const [letterInfo, setLetterInfo] = useState<{ files: string[] } | null>(null);
   const [letterError, setLetterError] = useState<string | null>(null);
   const [letterUploading, setLetterUploading] = useState(false);
@@ -200,10 +210,27 @@ function DocumentsSection() {
     try {
       const result = await uploadCanonicalCv(file);
       setCvInfo({ family: result.family, slotCount: result.slotCount });
+      setCvPdfInfo(null); // this upload is now the canonical CV, not the PDF
     } catch (err) {
       setCvError(err instanceof ApiError ? err.message : 'Errore imprevisto');
     } finally {
       setCvUploading(false);
+    }
+  }
+
+  async function handleCvPdfUpload() {
+    const file = cvPdfInputRef.current?.files?.[0];
+    if (!file) return;
+    setCvPdfUploading(true);
+    setCvPdfError(null);
+    try {
+      const result = await uploadCanonicalCvPdf(file);
+      setCvPdfInfo({ createdAt: result.createdAt });
+      setCvInfo(null); // this upload is now the canonical CV, not the .tex
+    } catch (err) {
+      setCvPdfError(err instanceof ApiError ? err.message : 'Errore imprevisto');
+    } finally {
+      setCvPdfUploading(false);
     }
   }
 
@@ -237,13 +264,27 @@ function DocumentsSection() {
 
       <div className="documents-upload">
         <strong>CV (.tex)</strong>
-        <p className="settings-hint">Layout supportati: resumeSubheading, tabularx-itemize, LuxSleek-CV.</p>
+        <p className="settings-hint">Layout supportati: resumeSubheading, tabularx-itemize, LuxSleek-CV. Verrà adattato per ogni candidatura.</p>
         <input type="file" accept=".tex" ref={cvInputRef} />
         <button type="button" className="link-btn" disabled={cvUploading} onClick={handleCvUpload}>
           {cvUploading ? 'Carico…' : 'Carica CV'}
         </button>
         {cvInfo && <p className="saved-note">Caricato ✓ — layout {cvInfo.family}, {cvInfo.slotCount} sezioni modificabili</p>}
         {cvError && <p className="tailor-error">{cvError}</p>}
+      </div>
+
+      <div className="documents-upload">
+        <strong>Oppure: CV già pronto (PDF)</strong>
+        <p className="settings-hint">
+          Nessun tailoring possibile su un PDF — verrà allegato così com'è a ogni candidatura.
+          Sostituisce il CV .tex sopra come documento canonico (vale l'ultimo caricato).
+        </p>
+        <input type="file" accept="application/pdf" ref={cvPdfInputRef} />
+        <button type="button" className="link-btn" disabled={cvPdfUploading} onClick={handleCvPdfUpload}>
+          {cvPdfUploading ? 'Carico…' : 'Carica PDF'}
+        </button>
+        {cvPdfInfo && <p className="saved-note">Caricato ✓ — usato così com'è, nessun tailoring</p>}
+        {cvPdfError && <p className="tailor-error">{cvPdfError}</p>}
       </div>
 
       <div className="documents-upload">
