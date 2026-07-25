@@ -56,13 +56,27 @@ e ora anche il digest fino alla chiamata Resend reale (`validation_error — API
 il flusso OAuth Google fino a un vero URL di autorizzazione `accounts.google.com` — sono tutti
 verificati dal vivo. Dettagli nelle sezioni sotto.
 
+**Aggiornamento (2026-07-25, DECISIONS.md D10): la pipeline di valutazione è stata verificata
+end-to-end per la prima volta in assoluto**, non solo fino al confine della chiamata. Una chiave
+Anthropic reale creata dall'utente ha autenticato correttamente (primo superamento del `401`) ma
+l'account non aveva credito; passando a Gemini (`LLM_PROVIDER=gemini`, tier gratuito, nessun
+provider nuovo da installare) tramite un nuovo dispatcher (`modules/evaluate/llm-client.mjs`) che
+Anthropic e Gemini condividono senza che i chiamanti sappiano quale provider è attivo,
+`POST /evaluate/<job-uuid>` ha prodotto un report A-G completo reale contro un job Anthropic vero e
+il CV di sviluppo. Vedi `modules/evaluate` sotto e `DECISIONS.md` D10 per il dettaglio completo,
+incluso un bug reale (un nome di modello Gemini apparentemente valido ma già bloccato per le nuove
+chiavi API).
+
 ## Stack
 
 - **Fastify** — server HTTP (D2)
 - **PostgreSQL + Drizzle ORM** — fonte di verità multi-utente (D1)
 - **Redis + BullMQ** — coda/scheduler (`modules/pipeline` + `worker.mjs` — vedi sotto)
-- **Anthropic API** — provider LLM per la pipeline di valutazione (D4, wiring completo, verificato
-  solo fino al confine della chiamata — nessuna `ANTHROPIC_API_KEY` nell'ambiente di build)
+- **Anthropic API** — provider LLM di default/produzione per la pipeline di valutazione (D4, wiring
+  completo, verificato solo fino al confine della chiamata — una chiave reale autentica ma senza
+  credito nell'ambiente di questa sessione). **Gemini API** — provider alternativo a tier gratuito
+  per test locali senza billing (D10, `LLM_PROVIDER=gemini`), verificato end-to-end con una vera
+  chiamata completa.
 - **Resend + MJML** — digest email giornaliero (Fase 3, `modules/mail` — vedi sotto)
 - **Google OAuth (better-auth account linking) + Gmail API** — ingestione risposte recruiter
   (Fase 3b, opzionale, `modules/gmail` — vedi sotto)
@@ -297,13 +311,34 @@ Guardrail deliberati, nello stesso spirito conservativo di liveness:
 - **Report senza blocco `SCORE_SUMMARY` valido → 422**, non un fallback silenzioso: l'imbuto
   economy→premium dipende da uno score reale.
 
-**Non ancora verificato con una vera chiamata Anthropic** (l'ambiente di build non aveva
-`ANTHROPIC_API_KEY`) — il gate di autenticazione e tutta la logica fino alla chiamata LLM sono
-invece verificati end-to-end (vedi sopra), inclusa una run reale della pipeline di Fase 2 che ha
-raggiunto l'endpoint Anthropic vero e ricevuto `401 invalid x-api-key` (vedi `modules/pipeline`
-sotto). Per verificare anche la chiamata reale in locale: `npm run infra:up` →
-`npm run seed:dev-user` → imposta `ANTHROPIC_API_KEY` in `server/.env` → `npm run dev` → sign-in
-con le credenziali stampate dal seed script → la `curl` sopra col cookie di sessione.
+**Anthropic non ancora verificato con una vera chiamata** (nessun account con credito disponibile
+in questo ambiente — una chiave reale creata dall'utente ha autenticato correttamente, primo
+momento in cui questo progetto ha superato il confine `401`, ma l'account non aveva credito:
+`"Your credit balance is too low to access the Anthropic API"`, un problema di billing
+sull'account, non di codice). Il gate di autenticazione e tutta la logica fino alla chiamata LLM
+restano invece verificati end-to-end (vedi sopra), inclusa una run reale della pipeline di Fase 2
+che ha raggiunto l'endpoint Anthropic vero e ricevuto `401 invalid x-api-key` (vedi `modules/pipeline`
+sotto).
+
+**Ma verificato end-to-end con Gemini (DECISIONS.md D10), la prima volta in assoluto per questo
+progetto:** `LLM_PROVIDER=gemini` instrada `callModel` (vedi `modules/evaluate/llm-client.mjs`)
+verso `gemini-client.mjs` invece di `anthropic-client.mjs` — stessa interfaccia, stessa logica di
+imbuto economy→premium, zero modifiche a `run-evaluate.mjs`/`modules/tailor`. Con una vera
+`GEMINI_API_KEY` (tier gratuito, nessuna carta di credito), `POST /evaluate/<job-uuid>` contro un
+job Anthropic reale (Account Executive, Public Sector) e il CV di sviluppo reale ha prodotto un
+report A-G completo, `score: 1.2`, `tier: 'economy'` (soglia premium 3.8 correttamente non
+raggiunta), `costUsd: "0.000000"`. Un bug reale scoperto nel farlo: il modello `gemini-2.5-flash`
+(lo stesso nome usato da `../../gemini-eval.mjs`) è **bloccato per le nuove chiavi API** (`404 —
+no longer available to new users`) nonostante sia ancora elencato nel catalogo modelli — corretto
+passando a `gemini-flash-latest`, l'alias mobile di Google (oggi risolve a `gemini-3.6-flash`),
+deliberatamente per non ripetere questa correzione al prossimo giro di deprecazioni. Dettaglio
+completo, incluse le conseguenze su `pricing.mjs`, in `DECISIONS.md` D10.
+
+Per verificare la chiamata reale in locale (con l'uno o l'altro provider): `npm run infra:up` →
+`npm run seed:dev-user` → imposta `ANTHROPIC_API_KEY` **oppure** `LLM_PROVIDER=gemini` +
+`GEMINI_API_KEY` in `server/.env` → `npm run dev` → sign-in con le credenziali stampate dal seed
+script → la `curl` sopra col cookie di sessione (con `jdText` nel body se il job non ha una JD
+completa salvata — vedi il guardrail sopra).
 
 `GET /evaluate?limit=10` (stessa auth) restituisce la classifica del giorno per l'utente —
 `evaluations` ordinate per score, con un `LEFT JOIN` su `swipes` che esclude i job già decisi
@@ -758,10 +793,60 @@ fortuna.
 **Combinazione finale** (`classify.mjs`): `hasCaptcha` (solo `interactive_challenge`, mai
 `badge_only`) o `requiresLogin` → `manual` (mai automatizzare CAPTCHA-solving o login wall, regola
 esplicita del piano); altrimenti `openQuestionCount > 0` → `assisted`; altrimenti nessun campo
-trovato (nemmeno dopo l'hop) → `manual` conservativo; altrimenti → `auto`. **Se l'ispezione stessa
-fallisce** (browser non disponibile, errore di navigazione) → **sempre `assisted`, mai un errore
-silenzioso** — applicazione letterale della regola F5.4 del piano originale: *"se la mappatura
-fallisce → degrada da AUTO ad ASSISTITO, mai errore silenzioso."*
+trovato (nemmeno dopo l'hop) → `manual` conservativo; altrimenti **`multiStep` → `assisted`**
+(vedi sotto); altrimenti → `auto`. **Se l'ispezione stessa fallisce** (browser non disponibile,
+errore di navigazione) → **sempre `assisted`, mai un errore silenzioso** — applicazione letterale
+della regola F5.4 del piano originale: *"se la mappatura fallisce → degrada da AUTO ad ASSISTITO,
+mai errore silenzioso."*
+
+**Rilevamento multi-step (F5.4's "resta da fare", chiuso in questa sessione):** un'ispezione a
+singola pagina non vede i campi degli step successivi al primo, quindi un form multi-step rischia
+di sembrare "piccolo e pulito" e ottenere `auto` a torto. `inspectCurrentPage` ora cerca segnali di
+struttura a step **senza cliccare "Next"** (cliccare avanzerebbe un vero form di terze parti prima
+che il gate esplicito di Fase 7 si applichi, e rischierebbe effetti collaterali di validazione/
+analytics su una pagina che dovremmo solo ispezionare): testo "Step N of M", un elemento
+`[role="progressbar"]`/`[aria-current="step"]`/`.stepper`, oppure un bottone "Next"/"Continue"
+presente senza alcun bottone "Submit"/"Apply" visibile sulla pagina corrente. Quando rilevato,
+`classify.mjs` degrada un verdetto altrimenti `auto` ad `assisted` — mai `manual`: un form
+multi-step senza login wall né CAPTCHA resta qualcosa che l'utente può rivedere step-per-step,
+esattamente la definizione di ASSISTITO del piano.
+
+**Verificato dal vivo (2026-07-25), non solo per costruzione:**
+- Un vero form Workday multi-step (Applied Materials, `amat.wd1.myworkdayjobs.com/.../apply/applyManually`)
+  mostra letteralmente "current step 1 of 7 ... step 7 of 7" nel testo della pagina —
+  `stepTextMatch` risulta `true`. (Questo caso specifico è comunque già `manual` per il login wall —
+  `hasPassword`/account wall reali sulla stessa pagina — quindi il segnale multi-step qui è
+  ridondante ma confermato corretto, non un falso positivo dovuto a coincidenza.)
+- Lo stesso identico controllo su un vero posting Greenhouse single-page (Anthropic,
+  `job-boards.greenhouse.io/anthropic/jobs/5186067008`) risulta `false` su tutti e tre i segnali —
+  nessun falso positivo sulla forma "buona" già nota.
+
+**Copertura euristica di Livello 1 estesa (F5.4's altro "resta da fare"):** `successfactors`
+aggiunto a `MANUAL_FORCED_PROVIDERS`, verificato dal vivo (`career4.successfactors.com`) — la
+pagina di un requisition reale (Montefiore) è un vero login wall (`input[type=password]` +
+"Create an account to apply for our career opportunities") prima di qualunque form specifico
+dell'offerta, stessa forma di evidenza già raccolta per Workday. Altri candidati noti nel settore
+per lo stesso pattern (`csod`/Cornerstone, `oraclecloud`/Oracle Recruiting Cloud, `avature`,
+`radancy`, `jibeapply`) **non sono stati aggiunti**: un tentativo di trovare un posting live per
+`csod` in questo ambiente è finito su un requisition scaduto (pagina vuota), quindi restano
+`unknown` (→ Livello 2) finché non c'è la stessa evidenza diretta — mai un'aggiunta per reputazione
+di settore senza verifica, stessa regola già seguita per gli altri vendor di questo file.
+`workable` è stato ispezionato dal vivo per validare che la logica del Livello 2 generalizzi oltre
+i 3 vendor originali (form single-page standard, 7 campi reali, 1 `<textarea>`, nessuna password,
+nessun segnale multi-step — si comporterebbe correttamente come `assisted`), ma **non è stato
+aggiunto a nessun insieme**: non esiste un `providers/workable.mjs` in questo fork, quindi
+`jobs.provider` non può mai valere `'workable'` — l'euristica per-vendor lavora solo sui provider
+che `scan.mjs` conosce davvero.
+
+**Blind spot scoperto dal vivo, documentato non aggirato:** un vero posting SmartRecruiters
+("Easy Apply", `jobs.smartrecruiters.com`) rende i campi reali dentro web component custom
+(`spl-input`, `spl-textarea`, `spl-dropzone`...) ciascuno col proprio shadow root — invisibili a
+`document.querySelectorAll` da fuori. `form-inspector.mjs` oggi vede `totalFieldCount: 0` su
+quella pagina e degrada correttamente a `manual` per la via già esistente ("nessun campo trovato"),
+ma per il motivo sbagliato (campi invisibili, non complessità reale). Non risolto con
+un'override per-vendor: quello bloccherebbe silenziosamente un futuro miglioramento (attraversare
+gli shadow root aperti) dal far scattare mai per questo vendor. Commento e dettaglio in
+`form-inspector.mjs`.
 
 ```bash
 curl -b session.txt -X POST http://localhost:3000/apply-analysis/<job-uuid>
@@ -1193,9 +1278,14 @@ route reale sopra queste tabelle.
       reale con URL temporaneamente sostituito da un non-ATS ha attivato il fallback, risultato
       corretto (`expired`/`insufficient_content`), `is_live` scritto su Postgres, confermato con
       query diretta; nessuna regressione sul percorso ATS veloce esistente.
-- [ ] Modulo `evaluate` verificato solo a livello di sintassi/wiring, non con una vera chiamata
-      Anthropic (nessuna `ANTHROPIC_API_KEY` nell'ambiente di build) — vedi `modules/evaluate` e
-      `modules/pipeline` sopra per come verificarla in locale
+- [x] Modulo `evaluate` verificato **end-to-end con una vera chiamata LLM completa** (D10,
+      2026-07-25) — non con Anthropic (chiave reale autenticata ma account senza credito), ma con
+      Gemini (`LLM_PROVIDER=gemini`, tier gratuito) tramite il nuovo dispatcher
+      `modules/evaluate/llm-client.mjs`, condiviso anche da `modules/tailor`. Report A-G reale,
+      score coerente, `costUsd` zero esplicito tracciato correttamente. **Resta aperto:** la stessa
+      verifica non è mai stata fatta con Anthropic reale (serve credito sull'account), e
+      `modules/tailor` non è stato riverificato dal vivo con Gemini in questa sessione (solo
+      `modules/evaluate` lo è stato) — vedi `modules/evaluate` sopra e `DECISIONS.md` D10.
 - [x] API per `applications` (Fase 8 — `modules/applications`, CRUD completo + auto-stamp di
       `appliedAt`/`followupSeedCandidate` sulla transizione a `applied`). Verificato end-to-end
       contro Postgres reale (create idempotente, isolamento cross-utente, validazione, delete).
@@ -1220,8 +1310,22 @@ route reale sopra queste tabelle.
       (`modules/applications`). 3 bug reali trovati e corretti in totale (vedi sezioni
       `lib/headless-browser.mjs`, `modules/apply-analysis`, `modules/apply-analysis/trigger.mjs`
       sopra — incluso un processo server stantio che ha inizialmente mascherato il primo test del
-      wiring). **Non ancora fatto:** rilevamento multi-step, mappatura campo→profilo (Fase 6/7),
-      euristica di Livello 1 per provider oltre workday/linkedin.
+      wiring).
+- [x] Fase 5, continuazione: **rilevamento multi-step** (form-inspector.mjs's `inspectCurrentPage`
+      cerca segnali di step senza mai cliccare "Next" — testo "step N of M", indicatore di
+      progresso ARIA, bottone Next/Continue senza Submit sulla pagina — degrada un `auto` altrimenti
+      earned ad `assisted`), verificato dal vivo (segnale corretto `true` su un vero form Workday a
+      7 step, `false` su un vero posting Greenhouse single-page — nessun falso positivo). **Euristica
+      di Livello 1 estesa**: `successfactors` aggiunto a `MANUAL_FORCED_PROVIDERS`, verificato dal
+      vivo (login wall reale prima del form). Un blind spot reale è stato scoperto (non risolto) nel
+      farlo: SmartRecruiters nasconde i suoi campi dentro shadow DOM, invisibili all'ispezione
+      attuale — degrada comunque correttamente a `manual`, ma per il motivo sbagliato. Vedi la
+      sezione `modules/apply-analysis` sopra per il dettaglio completo, incluso perché `csod`/
+      `oraclecloud`/`avature`/`radancy`/`jibeapply` restano `unknown` (nessuna evidenza dal vivo
+      raccolta in questa sessione, non un'omissione silenziosa) e perché `workable` non è stato
+      aggiunto a nessun insieme (nessun `providers/workable.mjs` in questo fork). **Ancora aperto:**
+      mappatura campo→profilo (già in parte Fase 7, vedi sotto), copertura euristica per gli altri
+      provider noti ma non verificati dal vivo.
 - [x] Fase 6, rifatta (D8 in `DECISIONS.md`): upload CV `.tex` singolo file +
       tailoring in place (`run-cv-tailor.mjs`) — riusa `lib/latex-content.mjs`'s `detectFamily`/
       `extractSlots`/`applyPatches` invariati (stessa meccanica di `modes/latex-tex.md`), patch

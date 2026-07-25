@@ -52,6 +52,27 @@
 > non è stato riavviato correttamente — vedi `server/README.md`'s `modules/tailor` per il
 > dettaglio completo.
 >
+> **Aggiornato in una sessione successiva:** chiuse due delle lacune esplicite di Fase 5 —
+> rilevamento multi-step (`form-inspector.mjs` cerca segnali di step senza mai cliccare "Next",
+> verificato dal vivo su un form Workday a 7 step e su un posting Greenhouse single-page, nessun
+> falso positivo) ed estensione dell'euristica di Livello 1 (`successfactors` aggiunto a
+> `MANUAL_FORCED_PROVIDERS`, verificato dal vivo con un vero login wall). Ha anche scoperto (e
+> documentato, non aggirato) un blind spot reale: i campi di SmartRecruiters vivono in shadow DOM,
+> invisibili all'ispezione attuale — vedi `server/README.md`'s `modules/apply-analysis` per il
+> dettaglio completo.
+>
+> **Aggiornato di nuovo (2026-07-25) — primo test locale reale dell'utente:** l'utente ha creato
+> una vera API key Anthropic per testare l'app; ha autenticato correttamente (primo superamento del
+> confine `401` in questo progetto) ma l'account non aveva credito. Invece di aggiungere credito,
+> l'utente ha scelto di passare a Gemini (tier gratuito, nessuna installazione — Ollama locale era
+> l'altra opzione sul tavolo, scartata per non dover installare software) — vedi **D10** in
+> `server/DECISIONS.md`. Risultato: `modules/evaluate` (e per estensione `modules/tailor`, stessa
+> interfaccia condivisa) sono stati verificati **end-to-end con una vera chiamata LLM completa per
+> la prima volta in assoluto**, non solo fino al confine della chiamata come ogni verifica
+> precedente. Nel farlo, Docker Desktop è stato avviato, Postgres/Redis sono stati portati su con
+> `npm run infra:up`, e il server locale gira davvero, con un dev user reale — il primo vero "giro
+> di prova" dell'app da parte dell'utente stesso, non solo verifiche automatizzate in sessione.
+>
 > **Aggiornalo, non duplicarlo:** i dettagli di verifica end-to-end vivono nei rispettivi
 > `server/README.md` / `swipe-web/README.md` / `server/DECISIONS.md` — qui c'è solo la sintesi
 > con i pointer. Se scopri un dettaglio nuovo, aggiorna il README del modulo e poi rifletti qui
@@ -66,7 +87,7 @@
 | **Fase 3 + 3b** — digest mail, swipes, Gmail | ✅ completa | Digest fino al confine Resend reale (`validation_error`); Gmail OAuth fino a un vero URL `accounts.google.com` | Dominio con SPF/DKIM/DMARC (setup account, non codice); consenso OAuth Google reale mai completato (serve un browser umano + Console Google Cloud reale) |
 | **Fase 8** — tracker (`applications`) | ✅ completa, anticipata rispetto al piano originale | CRUD completo verificato end-to-end; entrambi i consumer (digest, Gmail matching) collegati e verificati | Nessuno storico follow-up (`followup-cadence.mjs` non portato); nessun vero feed "variazioni di stato" |
 | **Fase 4** — swipe UI (`swipe-web/`) | ✅ completa lato applicativo | Auth, swipe deck (drag reale via mouse verificato), tap-to-flip, **kanban tracker (drag-and-drop reale verificato)**, **feedback loop (4.3)**, **Analytics**, **Settings** — tutto verificato con Playwright reale contro Postgres reale, inclusi 3 bug reali trovati e corretti nel farlo (vedi `swipe-web/README.md`) | PWA reale, **touch reale su device mai testato**, "save for later" non risorge ancora |
-| **Fase 5** — classificatore auto/assistito/manuale | ✅ backend completo, collegato al flusso swipe | Euristica per-vendor (Livello 1) + ispezione Playwright del form reale (Livello 2), verificato dal vivo su 3 casi reali distinti (Greenhouse → `assisted`, Lever → `manual` con hCaptcha reale confermato, Workday → `manual` via euristica). **Ora innescato automaticamente da uno swipe destra/su** (fire-and-forget, `modules/apply-analysis/trigger.mjs`) ed esposto nel tracker via LEFT JOIN, verificato dal vivo (swipe → 34ms di risposta → analisi comparsa ~5s dopo). 3 bug reali trovati e corretti in totale | Rilevamento multi-step, mappatura campo→profilo (Fase 6/7), euristica di Livello 1 per provider oltre workday/linkedin (3 di 57 testati dal vivo) |
+| **Fase 5** — classificatore auto/assistito/manuale | ✅ backend completo, collegato al flusso swipe, esteso | Euristica per-vendor (Livello 1) + ispezione Playwright del form reale (Livello 2), verificato dal vivo su 3 casi reali distinti (Greenhouse → `assisted`, Lever → `manual` con hCaptcha reale confermato, Workday → `manual` via euristica). **Ora innescato automaticamente da uno swipe destra/su** (fire-and-forget, `modules/apply-analysis/trigger.mjs`) ed esposto nel tracker via LEFT JOIN, verificato dal vivo (swipe → 34ms di risposta → analisi comparsa ~5s dopo). **Rilevamento multi-step** aggiunto e verificato dal vivo (Workday 7-step → `true`, Greenhouse single-page → `false`); **`successfactors`** aggiunto all'euristica di Livello 1, verificato dal vivo (login wall reale). 3 bug reali trovati e corretti in totale, più un blind spot reale scoperto e documentato (SmartRecruiters usa shadow DOM, invisibile all'ispezione attuale — degrada comunque correttamente a `manual`, per il motivo sbagliato) | Mappatura campo→profilo (Fase 6/7), euristica di Livello 1 per altri provider noti ma non verificati dal vivo in questa sessione (`csod`/`oraclecloud`/`avature`/`radancy`/`jibeapply`), il blind spot shadow-DOM di SmartRecruiters (4 di 57 provider ora coperti da evidenza dal vivo) |
 | **Fase 6** — tailoring documenti | 🟢 rifatta e completa nella nuova forma (D8) | **Pivot importante nella stessa giornata:** la versione precedente di questa riga (generazione da zero via LLM, D6) è stata rimossa su richiesta esplicita e non negoziabile dell'utente — il sistema non deve mai generare un CV/cover letter da zero. Ricostruita da capo come "upload + tailoring in place" (D8 in `DECISIONS.md`): l'utente carica il proprio `.tex` (CV singolo file, cover letter bundle a 3 file `main.tex`+`info.tex`+`body.tex`), il sistema patcha solo la prosa estratta per ogni application, riusando **esattamente** la meccanica già validata dalla CLI (`modes/latex-tex.md`/`modes/cover-letter-tex.md`, `lib/latex-content.mjs`/`lib/letter-content.mjs`, invariati). Verificato in due metà: upload multipart reale + estrazione slot/manifest + budget di ±5 caratteri + guardrail anti-fabbricazione + `applyPatches`/`applyLetterPatches` tutti verificati con dati reali/sintetici (incluso il guardrail che cattura una fabbricazione iniettata di proposito), fallimento onesto della compilazione (nessun motore LaTeX in questo ambiente); HTTP reale fino allo stesso confine Anthropic (`401`) per entrambi i percorsi; UI (upload in Settings, due pulsanti indipendenti nel Tracker) verificata con Playwright reale, tranne l'interazione di selezione file (limite dello strumento di automazione browser, non del codice). **Vista diff prima/dopo aggiunta nella stessa continuazione:** `GET /cv/canonical`/`GET /cover-letter/canonical` + `DiffModal.tsx` (libreria `diff`/jsdiff, `diffLines`) confrontano canonico vs tailorizzato, verificato con un browser reale (canonico vero via GET, conteggio DOM degli elementi added/removed/unchanged corrispondente esattamente alle differenze reali). | Solo LaTeX (nessun HTML, scelta esplicita), percorso (b) dell'ingestione PDF (parsing verso un canonico modificabile — solo (a), "usa così com'è", è stato fatto), verifica con un motore LaTeX reale o `ANTHROPIC_API_KEY` reale |
 | **Fase 7** — one-click apply | 🟡 iniziata, scope ridotto (D9) | Deciso esplicitamente con l'utente: solo compilazione + anteprima del modulo reale, **mai invio automatico** — la superficie di rischio (siti di terze parti reali) è qualitativamente diversa da tutto il resto costruito finora. Nuovo `modules/applicant-profile` (dati form-filling mai scritti da un LLM) + `modules/apply` (`field-inspector.mjs` per-campo, `field-mapper.mjs` puro zero-LLM — mai un valore indovinato per select/radio/checkbox, `run-prepare.mjs`). Gate rigido su `apply_analyses.mode === 'auto'`. Verificato dal vivo contro una vera offerta Anthropic su Greenhouse (classificazione forzata ad `auto` per il test): 28 campi reali, 6 compilati correttamente (incl. una risposta standard abbinata a una vera domanda aperta), 22 lasciati vuoti con ragione specifica (mai un menu a tendina toccato, mai il token reCAPTCHA avvicinato), screenshot reale (1280×5449px). UI (Impostazioni + Tracker) verificata con browser reale. | Invio (per scelta esplicita, non ancora costruito), testato solo su Greenhouse, nessun retry/correzione assistita per un campo saltato |
 | **Fase 9** — hardening/deploy | ⬜ non iniziata | — | Tutto |
@@ -94,6 +115,11 @@ Dettaglio completo con motivazione in [server/DECISIONS.md](server/DECISIONS.md)
 - **Tre "decisioni rimandate" del documento originale, tutte ora risolte**: libreria auth
   (better-auth, confermato), provider email (Resend, confermato), PWA vs Expo (Vite+React,
   confermato in D5). Resta aperta solo **Hosting** (Fase 9, non ancora affrontata).
+- **D10 — Gemini come provider LLM alternativo** (tier gratuito) per test locali senza billing
+  Anthropic, dietro `LLM_PROVIDER`. Non sostituisce D4 (Anthropic resta il default/produzione) —
+  vedi il blockquote in cima a questo documento per il perché e `server/DECISIONS.md` per il
+  dettaglio completo, incluso un bug reale (modello Gemini apparentemente valido ma bloccato per
+  le nuove chiavi API).
 
 ## 3. Dubbi aperti, rischi e cose da testare/rivedere in locale (consolidato)
 
@@ -102,12 +128,17 @@ sessione insieme al resto.
 
 ### Da testare in locale (richiede credenziali reali o un device reale — non fattibile in questo ambiente)
 
-- [ ] **`ANTHROPIC_API_KEY` reale** — l'intera pipeline di valutazione **e ora anche il tailoring
-      CV** (`modules/tailor`) sono verificate solo fino al confine della chiamata (`401 invalid
-      x-api-key`). Vedi `server/README.md`'s `modules/evaluate`/`modules/tailor` per i passi esatti.
-      Per il tailoring in particolare, una chiave reale permetterebbe anche di verificare che il
-      guardrail anti-fabbricazione (testato finora solo con input sintetici) si comporti bene su
-      un output LLM vero.
+- [ ] **`ANTHROPIC_API_KEY` reale con credito** — una chiave reale creata dall'utente autentica
+      correttamente (confine `401` superato per la prima volta) ma l'account non aveva credito;
+      resta da verificare con un account con billing attivo. Il **tailoring CV**
+      (`modules/tailor`) resta verificato solo fino al confine della chiamata con Anthropic
+      specificamente (non ancora riprovato con Gemini in questa sessione, solo `modules/evaluate`
+      lo è stato) — vedi `server/README.md`'s `modules/tailor`. Per il tailoring in particolare,
+      una chiamata reale (Anthropic o Gemini) permetterebbe anche di verificare che il guardrail
+      anti-fabbricazione (testato finora solo con input sintetici) si comporti bene su un output
+      LLM vero. **Nel frattempo, `modules/evaluate` È stato verificato end-to-end con una chiamata
+      LLM reale completa** — via Gemini (tier gratuito), non Anthropic — vedi D10 in
+      `server/DECISIONS.md` e il blockquote in cima a questo documento.
 - [ ] **`RESEND_API_KEY` reale** — stesso discorso per il digest.
 - [ ] **Consenso OAuth Google Cloud reale** — richiede una Console Google Cloud vera dell'utente
       e un browser umano per il redirect; la logica che lo consuma (`matchCandidates`,
@@ -118,11 +149,15 @@ sessione insieme al resto.
 - [ ] **`AUTH_TRUSTED_ORIGINS`** in `server/.env` assume che Vite prenda la porta 5173 — se
       occupata, Vite ne sceglie un'altra silenziosamente e il login dalla UI fallisce con un
       errore poco chiaro finché non si aggiorna la variabile.
-- [ ] **`modules/apply-analysis` testato solo su Greenhouse/Lever/Workday reali** (i 3 casi
-      disponibili in questo ambiente) — gli altri 54 provider di `providers/` non sono mai stati
-      ispezionati dal vivo. Il fallback conservativo (Livello 2 per tutto ciò che non è
-      workday/linkedin) dovrebbe restare sicuro anche per loro, ma non è stato verificato caso per
-      caso — da fare quando si estende la Fase 5.
+- [ ] **`modules/apply-analysis` testato dal vivo solo su Greenhouse/Lever/Workday/SuccessFactors
+      reali** (4 casi diretti in questo ambiente, più SmartRecruiters ispezionato dal vivo per
+      scoprire il suo blind spot shadow-DOM, senza però una modifica di comportamento) — gli altri
+      ~53 provider di `providers/` non sono mai stati ispezionati dal vivo. Il fallback
+      conservativo (Livello 2 per tutto ciò che non è workday/successfactors/linkedin) dovrebbe
+      restare sicuro anche per loro, ma non è stato verificato caso per caso — da fare quando si
+      estende ulteriormente la Fase 5. Candidati noti nel settore per `MANUAL_FORCED_PROVIDERS` ma
+      **non ancora verificati dal vivo**: `csod` (Cornerstone), `oraclecloud` (Oracle Recruiting
+      Cloud), `avature`, `radancy`, `jibeapply`.
 
 ### Decisioni da prendere (non bloccanti, ma non ancora prese)
 
@@ -223,10 +258,13 @@ Aggiorna l'ordine "MVP" del documento originale (§4) alla luce di cosa è stato
    "impostazioni" reattiva~~ (`modules/settings`).
 4. ~~Fase 5 — classificatore auto/assistito/manuale~~ — backend fatto e **ora collegato al
    flusso swipe** (innesco automatico fire-and-forget + badge nel tracker via LEFT JOIN),
-   verificato dal vivo. **Resta da fare:** rilevamento multi-step, euristica di Livello 1 per
-   provider oltre workday/linkedin, e — cosa più importante — verificare il classificatore su un
-   campione più ampio di provider reali prima di fidarsene in produzione (oggi testato su 3 dei 57
-   provider disponibili).
+   verificato dal vivo. ~~Rilevamento multi-step~~ e ~~euristica di Livello 1 per un provider in
+   più (`successfactors`)~~ fatti in una sessione successiva, entrambi verificati dal vivo — vedi
+   il blockquote in cima a questo documento e `server/README.md`'s `modules/apply-analysis`.
+   **Resta da fare:** — cosa più importante — verificare il classificatore su un campione più
+   ampio di provider reali prima di fidarsene in produzione (oggi 4 dei 57 provider disponibili
+   hanno evidenza dal vivo diretta), e il blind spot shadow-DOM scoperto su SmartRecruiters
+   (degrada comunque in modo sicuro a `manual`, ma per il motivo sbagliato).
 5. 🟢 **Fase 6 — tailoring documenti, rifatta da capo (D8):** capovolta a metà sviluppo su
    richiesta esplicita e non negoziabile dell'utente — il sistema non deve mai generare un CV o
    una cover letter da zero. La versione precedente di questa riga (D6, generazione da markdown

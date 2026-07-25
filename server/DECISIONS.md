@@ -247,6 +247,72 @@ all'invio, invierebbe candidature reali a datori di lavoro reali. Tre opzioni er
   riconosciuti come "website"/"visa sponsorship" ma correttamente non compilati perché quei valori
   non erano ancora impostati nel profilo. Screenshot reale prodotto (1280×5449px, PNG valido).
 
+## D10 — Gemini come provider LLM alternativo per test locali gratuiti
+
+**Decisione:** `LLM_PROVIDER` (env var, default `anthropic`) sceglie tra Anthropic (D4, provider di
+produzione) e Gemini (tier gratuito, nessuna carta di credito richiesta) tramite un unico punto di
+dispatch, `modules/evaluate/llm-client.mjs`, importato da `run-evaluate.mjs` **e** da
+`modules/tailor` (che riusava già lo stesso `callModel` di Anthropic) — entrambi ottengono il
+provider alternativo senza modifiche proprie.
+
+**Motivazione:** l'utente ha creato una API key Anthropic reale per testare l'app, ma l'account non
+aveva credito (`"Your credit balance is too low"`, confermato dal vivo — la chiave stessa
+autenticava correttamente, primo momento in cui questo progetto ha mai superato il confine `401`).
+Tre opzioni erano sul tavolo: aggiungere $5 di credito Anthropic (zero lavoro, resta su D4), Ollama
+locale (gratis per sempre ma richiede installare ~700MB+ di software e modello sul laptop
+dell'utente), Gemini (tier gratuito via API, nessuna installazione). L'utente ha scelto Gemini.
+Questo **non sostituisce D4** — Anthropic resta il provider di produzione di default — è
+un'estensione esplicitamente prevista dalla motivazione originale di D4 stessa: *"L'interfaccia
+interna resta multi-provider ... il provider è un dettaglio di configurazione."*
+
+**Ambito tecnico della scelta:**
+- `gemini-client.mjs` implementa la stessa forma `callModel({model, systemPrompt, userMessage,
+  tier}) -> {text, usage}` di `anthropic-client.mjs`, rispecchiando il pattern già provato in
+  `../../gemini-eval.mjs` (system prompt e messaggio utente come due parti di testo semplice, non
+  un ruolo system dedicato) invece di inventarne uno mai testato.
+- `tier` è accettato ma ignorato lato Gemini: a differenza dei knob `thinking`/`effort` di Anthropic
+  (D4), questa versione dell'SDK non ha un equivalente per un "secondo passaggio" di qualità più
+  alta — il modello gratuito gira due volte identico se lo score supera la soglia premium.
+- **Bug reale scoperto e corretto durante la verifica dal vivo:** il primo modello scelto,
+  `gemini-2.5-flash` (stesso nome usato da `gemini-eval.mjs`), ha restituito `404 — This model...
+  is no longer available to new users` nonostante fosse ancora elencato nel catalogo modelli
+  dell'API — deprecato per le nuove chiavi il 2026-06-17 secondo il commento di deprecazione già
+  scritto in quello script, data ormai passata. Corretto passando a `gemini-flash-latest`, l'alias
+  mobile che Google stessa mantiene puntato al modello flash corrente (oggi risolve a
+  `gemini-3.6-flash`) — un cambio deliberato di filosofia (alias vs. snapshot fisso) per non dover
+  ripetere questa correzione al prossimo giro di deprecazioni.
+- `pricing.mjs`: i modelli Gemini hanno un costo esplicito **0/0** (non `null`) — `null` in questo
+  file significa "modello sconosciuto, costo non stimabile", che è diverso e meno onesto di "questo
+  è realmente gratuito". `budget.mjs`'s `coalesce(sum(cost_usd), 0)` tratta entrambi allo stesso
+  modo nella somma, ma solo lo `0` esplicito registra la ragione reale nel dato.
+
+**Verificato end-to-end dal vivo (2026-07-25), non solo per costruzione:** con `LLM_PROVIDER=gemini`
+e una vera `GEMINI_API_KEY`, `POST /evaluate/:jobId` contro un job Anthropic reale (Account
+Executive, Public Sector) e il CV di sviluppo reale ha prodotto la **prima valutazione LLM
+end-to-end mai completata da questo progetto, in qualunque sessione** — non solo fino al confine
+della chiamata come ogni verifica precedente con Anthropic (sempre fermata da `401`/credito
+insufficiente): un report A-G completo, score `1.2/5` motivato correttamente (il CV di sviluppo è
+un profilo tecnico ambientale/dati, il ruolo è vendita enterprise senior in Australia — gap reale,
+non allucinato), `tier: 'economy'` (la soglia premium 3.8 correttamente non superata, il
+secondo passaggio non è scattato — l'imbuto D4 funziona anche con questo provider), `costUsd:
+"0.000000"` (zero esplicito, confermato in `evaluations` via risposta API). Riscontrato anche un
+`503 Service Unavailable` transitorio ("alta domanda") al primo tentativo — non un bug, riprovato
+con successo al secondo.
+
+**Conseguenze:**
+- Nuove env var: `LLM_PROVIDER`, `GEMINI_API_KEY`, `GEMINI_MODEL_ECONOMY`, `GEMINI_MODEL_PREMIUM`
+  (vedi `.env.example`). `config.llm.economyModel`/`premiumModel` risolvono già al provider attivo —
+  nessun chiamante (`run-evaluate.mjs`, `modules/tailor`) deve sapere quale provider è in uso.
+- Nuova dipendenza `@google/generative-ai` (stessa versione già usata da `../../gemini-eval.mjs` a
+  livello di CLI, `^0.24.1`) — introduce zero vulnerabilità proprie (verificato con `npm audit`
+  filtrato sul pacchetto). Le 39 vulnerabilità totali oggi in `server/` sono tutte preesistenti in
+  `drizzle-kit`/`mjml`/`fastify` — la nota precedente in questo documento ("4 moderate") era
+  ormai stale rispetto all'albero delle dipendenze attuale; non risolte qui (richiederebbero
+  breaking change a monte), stesso rischio a bassa urgenza già accettato altrove.
+- `modules/tailor` (Fase 6, D8) eredita il supporto Gemini gratis, ma **non è stato verificato dal
+  vivo in questa sessione** — solo `modules/evaluate` lo è stato. Da fare quando si testa Fase 6
+  con questo provider.
+
 ## Decisioni rimandate — stato
 
 Le tre righe di questa tabella (scritta prima di iniziare a scrivere codice) sono ora tutte

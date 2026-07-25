@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { config } from '../../config.mjs';
 import { getApplication } from '../applications/repo.mjs';
 import { getJobById } from '../scan/jobs-repo.mjs';
-import { callModel } from '../evaluate/anthropic-client.mjs';
+import { callModel } from '../evaluate/llm-client.mjs';
 import { estimateCostUsd } from '../evaluate/pricing.mjs';
 import { extractJdSkills, classifySkillGaps } from '../../../../jd-skill-gap.mjs';
 import { detectFamily, extractSlots, applyPatches, UNSUPPORTED_HINT } from '../../../../lib/latex-content.mjs';

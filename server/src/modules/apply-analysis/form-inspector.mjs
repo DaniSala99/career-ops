@@ -32,6 +32,20 @@ async function countFormFields(page) {
   return page.$$eval('input, textarea, select', (els) => els.length);
 }
 
+// Known blind spot, confirmed live (2026-07-25) on a real SmartRecruiters
+// posting (jobs.smartrecruiters.com, "Easy Apply" form): its real fields are
+// custom elements (`spl-input`, `spl-textarea`, `spl-dropzone`, ...) each
+// with their own shadow root, which `document.querySelectorAll` cannot see
+// into — this file reports totalFieldCount: 0 for that page even though a
+// real, fillable form is present. NOT hardcoded as a vendor-heuristic
+// override (vendor-heuristic.mjs): the fallback for totalFieldCount === 0
+// already degrades to 'manual', which is the same safe direction a
+// SmartRecruiters override would produce — but for the wrong reason (missing
+// fields, not a login wall or genuine complexity), so a future fix here
+// (traversing open shadow roots) would silently and correctly upgrade
+// SmartRecruiters to 'auto'/'assisted' without needing that override
+// removed. Left as documented future work rather than worked around.
+
 async function inspectCurrentPage(page) {
   const fieldCounts = await page.evaluate(() => {
     const count = (sel) => document.querySelectorAll(sel).length;
@@ -80,6 +94,40 @@ async function inspectCurrentPage(page) {
   const submitButtonLabels = await page.$$eval('button, input[type="submit"]', (els) =>
     els.map((e) => (e.innerText || e.value || '').trim()).filter(Boolean).slice(0, 10));
 
+  // Multi-step detection (roadmap Fase 5.4's explicit "resta da fare"):
+  // a single-page field inventory undercounts a form that spans several
+  // steps — fields on step 2+ simply aren't in the DOM yet. Rather than
+  // clicking "Next" (which would mean interacting with a real third-party
+  // form before Fase 7's explicit-confirmation gate applies, and risks
+  // triggering validation/analytics side effects on a page we're only
+  // supposed to be inspecting), this looks for on-page signals that the
+  // step structure exists, without advancing past step 1:
+  //   - explicit "Step 1 of 3" / "1/3" style progress text
+  //   - an ARIA progressbar (role="progressbar", or a step-indicator with
+  //     aria-current="step" — the accessible pattern most SPA form
+  //     libraries use for a stepper)
+  //   - a "Next"/"Continue" button present with NO submit-like button
+  //     visible on the current page (a real submit page always has one)
+  const stepTextMatch = await page.evaluate(() => {
+    const re = /\bstep\s+\d+\s+of\s+\d+\b|\b\d+\s*\/\s*\d+\s+steps?\b/i;
+    return re.test(document.body?.innerText ?? '');
+  });
+  const hasProgressIndicator = await page.evaluate(() =>
+    !!document.querySelector('[role="progressbar"], [aria-current="step"], .stepper, [class*="step-indicator"]'));
+  const hasNextOnlyButton = await page.evaluate(() => {
+    const labels = Array.from(document.querySelectorAll('button, input[type="submit"], input[type="button"]'))
+      .map((e) => (e.innerText || e.value || '').trim().toLowerCase());
+    const hasNext = labels.some((l) => /^(next|continue)\b/.test(l));
+    const hasSubmit = labels.some((l) => /\b(submit|apply|send application)\b/.test(l));
+    return hasNext && !hasSubmit;
+  });
+  const multiStep = stepTextMatch || hasProgressIndicator || hasNextOnlyButton;
+  const multiStepSignals = [
+    stepTextMatch && 'step-N-of-M text',
+    hasProgressIndicator && 'progress indicator element',
+    hasNextOnlyButton && 'Next/Continue button with no submit button on page',
+  ].filter(Boolean);
+
   return {
     url: page.url(),
     fieldCounts,
@@ -87,6 +135,8 @@ async function inspectCurrentPage(page) {
     requiresLogin: hasPasswordField || (mentionsAccountWall && !mentionsOAuthOnly),
     captchaSignal,
     submitButtonLabels,
+    multiStep,
+    multiStepSignals,
   };
 }
 

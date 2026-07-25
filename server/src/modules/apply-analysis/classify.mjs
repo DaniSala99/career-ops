@@ -58,6 +58,14 @@ export async function analyzeJobApplication(job) {
     // No form found at all (even after the single apply-link hop) — nothing
     // to map, conservative default rather than guessing 'auto'.
     mode = 'manual';
+  } else if (inventory.multiStep) {
+    // A single-page inventory only sees step 1 — fields on later steps are
+    // invisible to it, so an 'auto' verdict here would be unearned (this is
+    // the roadmap's own rule: "se la mappatura fallisce -> degrada da AUTO
+    // ad ASSISTITO, mai errore silenzioso"). Not 'manual': a multi-step form
+    // without a login wall or CAPTCHA is still something the user can review
+    // and confirm step by step, which is exactly what ASSISTITO means.
+    mode = 'assisted';
   } else {
     mode = 'auto';
   }

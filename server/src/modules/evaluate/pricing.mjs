@@ -7,6 +7,14 @@ const PRICING_USD_PER_MTOK = {
   'claude-haiku-4-5-20251001': { input: 1, output: 5 },
   'claude-haiku-4-5': { input: 1, output: 5 },
   'claude-sonnet-5': { input: 2, output: 10 }, // introductory rate, expires 2026-08-31
+  // Gemini free tier (DECISIONS.md D10) — genuinely $0, not "unmapped": an
+  // explicit 0 here (vs. the null returned below for an unknown model id)
+  // is what lets budget.mjs's spend tracking report a real, honest zero
+  // instead of silently treating a free call as an unpriced unknown.
+  'gemini-2.5-flash': { input: 0, output: 0 },
+  'gemini-2.5-pro': { input: 0, output: 0 },
+  'gemini-flash-latest': { input: 0, output: 0 },
+  'gemini-pro-latest': { input: 0, output: 0 },
 };
 
 /**

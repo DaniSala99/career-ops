@@ -11,8 +11,13 @@
 const AUTO_CANDIDATE_PROVIDERS = new Set(['greenhouse', 'ashby', 'lever']);
 
 // Multi-step flows that typically require creating an account first — the
-// roadmap's own example of "quasi mai full-auto".
-const MANUAL_FORCED_PROVIDERS = new Set(['workday']);
+// roadmap's own example of "quasi mai full-auto". 'successfactors' verified
+// live (2026-07-25, career4.successfactors.com): the application page is
+// gated behind a real sign-in/create-account wall (password field +
+// "Create an account to apply") before any job-specific form is reachable —
+// same shape as the Workday evidence already on file, so it's held to the
+// same bar rather than assumed from vendor reputation alone.
+const MANUAL_FORCED_PROVIDERS = new Set(['workday', 'successfactors']);
 
 // Never automate a flow that would need the user's own login credentials
 // handled server-side (roadmap §3 risk: "rischio ban dell'account

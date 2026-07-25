@@ -3,7 +3,7 @@ import { getJobById } from '../scan/jobs-repo.mjs';
 import { getCanonicalCv } from './documents-repo.mjs';
 import { upsertEvaluation } from './evaluations-repo.mjs';
 import { buildSystemPrompt } from './prompt.mjs';
-import { callModel } from './anthropic-client.mjs';
+import { callModel } from './llm-client.mjs';
 import { parseScoreSummary } from './parse-summary.mjs';
 import { estimateCostUsd } from './pricing.mjs';
 
