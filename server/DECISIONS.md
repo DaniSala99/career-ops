@@ -313,6 +313,61 @@ con successo al secondo.
   vivo in questa sessione** — solo `modules/evaluate` lo è stato. Da fare quando si testa Fase 6
   con questo provider.
 
+## Continuazione (2026-08-03): D8 verificato dal vivo per la prima volta, un vero bug trovato e corretto
+
+**Contesto operativo, non una decisione di prodotto:** questa sessione aveva costruito in parallelo
+(senza fare pull prima) una seconda linea di sviluppo per Fase 6/7/multi-LLM, mai pushata. Su
+richiesta esplicita dell'utente ("voglio sovrascrivere quello fatto oggi con quello che avevo fatto
+in precedenza"), quella linea è stata scartata (conservata su un branch locale
+`app-ready-session-2026-08-03` per sicurezza, mai su GitHub) e il branch locale riportato a
+combaciare esattamente con `origin/app-ready` — questa architettura (D8/D9/D10 sopra) resta quindi
+l'unica in vigore. Il resto di questa nota documenta il test end-to-end reale che è seguito.
+
+**Incidente reale trovato e corretto prima di procedere:** il database Postgres locale di sviluppo
+aveva eseguito, nelle ore precedenti, le migration della linea di sviluppo scartata (che aggiungeva
+le proprie tabelle/colonne con una propria numerazione 0003+). La tabella di tracking di
+drizzle-kit (`__drizzle_migrations`) segna le migration applicate per **posizione numerica**, non
+per hash-per-file — risultato: con 8 migration già registrate ma solo 5 file reali (0000-0004) ora
+presenti, `npm run db:migrate` ha riportato "successo" senza applicare le due migration reali
+(0003/0004, che aggiungono i valori `'pdf'`/`'png'` all'enum `cv_format`) — un tailoring CV è
+infatti fallito con `invalid input value for enum cv_format: "pdf"` alla primissima prova reale.
+Corretto applicando a mano le due `ALTER TYPE ... ADD VALUE` mancanti direttamente sul database
+(operazione additiva, nessuna perdita di dati). Tabelle/colonne orfane della linea scartata
+(`apply_executions`, `llm_credentials`, `users.llm_provider`,
+`documents.file_data`/`file_mime_type`/`file_name`) restano nel database come **debris innocuo** —
+Drizzle non le referenzia mai da `schema.mjs` attuale, quindi non hanno alcun impatto funzionale;
+non ripulite per non rischiare operazioni distruttive non necessarie su un database di sviluppo
+condiviso tra sessioni. **Lezione operativa:** due linee di sviluppo divergenti che condividono lo
+stesso database fisico possono corrompere silenziosamente il tracking delle migration — verificare
+sempre `SELECT enumlabel FROM pg_enum WHERE enumtypid = '<enum>'::regtype` (o l'equivalente per la
+tabella coinvolta) contro lo schema atteso quando un `db:migrate` "riuscito" produce comunque un
+errore di schema a runtime.
+
+**Verificato end-to-end con un account nuovo reale (non il seed di sviluppo) e una vera chiave
+Gemini fornita dall'utente:** sign-up → search profile → evaluate (score reale) → swipe destra →
+upload CV `.tex` (famiglia `resumeSubheading`, da `examples/latex-tex/`) → **`POST
+/:applicationId/cv` completato con successo, `compiled: true`** — la primissima volta in assoluto
+che questo percorso raggiunge una compilazione LaTeX riuscita (un motore reale, `tectonic`, risulta
+disponibile in questo ambiente; le sessioni precedenti si erano sempre fermate prima, al confine
+`401`/nessun motore). PDF scaricato e ispezionato visivamente: valido, contenuto plausibile. Stesso
+esito per la cover letter (`examples/cover-letter-tex/`): **`bodyPatched: true`, `compiled: true`**,
+length-gate correttamente segnalato come "non valido" (pagina 2 troppo corta) — comportamento
+informativo, non bloccante, esattamente come da design.
+
+**Un vero bug trovato ispezionando visivamente il PDF della cover letter, non da un test
+automatico:** il saluto risultava "Dear Hiring Team, Hiring Team," — duplicato. Causa: il template
+compone `\greeting\ \recipient,` (due macro separate), ma il prompt (`latex-cover-letter-prompt.mjs`)
+non spiegava al modello che il campo "greeting" è **solo la parola di saluto** ("Dear"), non l'intera
+riga — Gemini ha ragionevolmente prodotto "Dear Hiring Team," come valore del campo, duplicando poi
+il destinatario già concatenato dal template. Corretto aggiungendo un chiarimento esplicito nel
+prompt con l'esempio del bug stesso; verificato di nuovo dal vivo con una vera chiamata Gemini —
+saluto ora corretto ("Dear Hiring Team,").
+
+**Onestamente non ancora verificato in questa continuazione:** il percorso PDF-as-is (percorso
+(a), `uploadCanonicalCvPdf`), Fase 7 (`modules/apply`) oltre il gate `422` su un job non-`auto`
+(nessun job disponibile in questo ambiente è mai stato classificato `auto`), e Fase 5 su un
+campione più ampio di provider ATS.
+
 ## Decisioni rimandate — stato
 
 Le tre righe di questa tabella (scritta prima di iniziare a scrivere codice) sono ora tutte

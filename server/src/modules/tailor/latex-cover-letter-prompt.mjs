@@ -30,6 +30,12 @@ Only include the info fields that are actually relevant to this JD (omit "zip" i
 Per-application info fields available (plain text — the system LaTeX-escapes these for you, never write LaTeX markup in them):
 ${fieldList}
 
+"greeting" is ONLY the salutation word itself (e.g. "Dear", "Hi") — the template renders it as
+"\\greeting \\recipient," (concatenated with the "recipient" field and a comma), so a value like
+"Dear Hiring Team," here would duplicate the recipient and produce "Dear Hiring Team, Hiring Team,".
+Keep it to a single word matching its current value's style unless the JD's tone calls for a
+different one.
+
 BODY RULES (mandatory):
 - Write "body" as ready LaTeX prose — it is \\input directly, not a macro argument, so escape any literal &, %, #, _ characters yourself if you introduce them (the system does NOT escape this field).
 - Structure as 5-7 distinct paragraphs, each with one clear job:
