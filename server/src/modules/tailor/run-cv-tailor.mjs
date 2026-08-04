@@ -14,7 +14,7 @@ import { checkNoFabrication } from './guardrail.mjs';
 import { buildCvPatchPrompt, buildCvPatchRetryPrompt } from './latex-cv-prompt.mjs';
 import { createDocument, getCanonicalDocument, getLatestTailoredDocument } from './documents-repo.mjs';
 import { saveFile, readStoredFile } from '../../lib/file-storage.mjs';
-import { ApplicationNotFoundError, InsufficientJdError } from './errors.mjs';
+import { ApplicationNotFoundError, InsufficientJdError, InvalidPdfError } from './errors.mjs';
 
 const MIN_JD_LENGTH = 200;
 const LENGTH_TOLERANCE_CHARS = 5; // same graphics-safety budget as patch-latex-content.mjs
@@ -46,13 +46,6 @@ export class RenderEngineError extends Error {
   constructor(message) {
     super(message);
     this.name = 'RenderEngineError';
-  }
-}
-
-export class InvalidPdfError extends Error {
-  constructor() {
-    super('the uploaded file is not a valid PDF (missing the %PDF- header)');
-    this.name = 'InvalidPdfError';
   }
 }
 

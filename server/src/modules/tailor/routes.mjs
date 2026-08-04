@@ -4,7 +4,6 @@ import {
   uploadCanonicalCvPdf,
   tailorCvForApplication,
   UnsupportedLatexLayoutError,
-  InvalidPdfError,
   StructuringError as CvStructuringError,
   FabricationGuardrailError as CvFabricationGuardrailError,
 } from './run-cv-tailor.mjs';
@@ -16,7 +15,7 @@ import {
   CandidateConstantPatchError,
   FabricationGuardrailError as CoverLetterFabricationGuardrailError,
 } from './run-cover-letter-tailor.mjs';
-import { ApplicationNotFoundError, InsufficientJdError } from './errors.mjs';
+import { ApplicationNotFoundError, InsufficientJdError, InvalidPdfError } from './errors.mjs';
 import { listDocumentsForApplication, getDocument, getCanonicalDocument, CanonicalDocumentNotFoundError } from './documents-repo.mjs';
 import { readStoredFile, readDirectoryFile } from '../../lib/file-storage.mjs';
 import { detectFamily } from '../../../../lib/latex-content.mjs';

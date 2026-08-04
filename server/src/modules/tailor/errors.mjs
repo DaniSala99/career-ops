@@ -19,3 +19,10 @@ export class InsufficientJdError extends Error {
     this.name = 'InsufficientJdError';
   }
 }
+
+export class InvalidPdfError extends Error {
+  constructor() {
+    super('the uploaded file is not a valid PDF (missing the %PDF- header)');
+    this.name = 'InvalidPdfError';
+  }
+}

@@ -26,6 +26,7 @@
     "@fastify/cors": "^10.0.0",
     "@fastify/multipart": "^10.1.0",
     "@google/genai": "^2.15.0",
+    "adm-zip": "^0.5.16",
     "better-auth": "^1.6.23",
     "bullmq": "^5.34.0",
     "diff": "^9.0.0",
