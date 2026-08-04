@@ -5,6 +5,7 @@ import { readFile } from 'fs/promises';
 import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { extractZipEntries } from '../../lib/zip-extract.mjs';
 import { getApplication } from '../applications/repo.mjs';
 import { getJobById } from '../scan/jobs-repo.mjs';
 import { callModel } from '../llm/call-model.mjs';
@@ -89,6 +90,19 @@ export async function uploadCanonicalCoverLetter(userId, files) {
     fileUrl: relDir,
   });
   return { ...document, files: names };
+}
+
+/**
+ * Same canonical cover-letter upload as uploadCanonicalCoverLetter, but
+ * from a zip of the bundle instead of 3+ separate multipart fields —
+ * extractZipEntries already produces the same {name, buffer}[] shape, so
+ * this is a thin wrapper; uploadCanonicalCoverLetter's own REQUIRED_FILES
+ * check (main.tex/info.tex/body.tex must be present) still applies
+ * unchanged.
+ */
+export async function uploadCanonicalCoverLetterZip(userId, zipBuffer) {
+  const files = extractZipEntries(zipBuffer);
+  return uploadCanonicalCoverLetter(userId, files);
 }
 
 /**

@@ -11,6 +11,7 @@ import {
 } from './run-cv-tailor.mjs';
 import {
   uploadCanonicalCoverLetter,
+  uploadCanonicalCoverLetterZip,
   tailorCoverLetterForApplication,
   MissingBundleFilesError,
   StructuringError as CoverLetterStructuringError,
@@ -190,6 +191,18 @@ export default async function tailorRoutes(app) {
       return { error: 'multipart fields "main", "info", "body" (each a .tex file) are required, plus any optional sibling asset' };
     }
     const result = await uploadCanonicalCoverLetter(request.userId, files);
+    reply.code(201);
+    return result;
+  });
+
+  app.post('/cover-letter/upload-zip', async (request, reply) => {
+    const data = await request.file();
+    if (!data) {
+      reply.code(400);
+      return { error: 'multipart field "file" (a .zip of your cover-letter bundle) is required' };
+    }
+    const buffer = await data.toBuffer();
+    const result = await uploadCanonicalCoverLetterZip(request.userId, buffer);
     reply.code(201);
     return result;
   });
