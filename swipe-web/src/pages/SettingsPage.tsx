@@ -8,7 +8,10 @@ import {
   updateSearchProfile,
   uploadCanonicalCv,
   uploadCanonicalCvPdf,
+  uploadCanonicalCvZip,
   uploadCanonicalCoverLetter,
+  uploadCanonicalCoverLetterZip,
+  uploadCanonicalCoverLetterPdf,
   fetchApplicantProfile,
   updateApplicantProfile,
   fetchLlmCredentials,
@@ -373,12 +376,27 @@ function DocumentsSection() {
   const [cvPdfUploading, setCvPdfUploading] = useState(false);
   const cvPdfInputRef = useRef<HTMLInputElement>(null);
 
+  const [cvZipInfo, setCvZipInfo] = useState<{ family: string; slotCount: number; assetCount: number } | null>(null);
+  const [cvZipError, setCvZipError] = useState<string | null>(null);
+  const [cvZipUploading, setCvZipUploading] = useState(false);
+  const cvZipInputRef = useRef<HTMLInputElement>(null);
+
   const [letterInfo, setLetterInfo] = useState<{ files: string[] } | null>(null);
   const [letterError, setLetterError] = useState<string | null>(null);
   const [letterUploading, setLetterUploading] = useState(false);
   const mainInputRef = useRef<HTMLInputElement>(null);
   const infoInputRef = useRef<HTMLInputElement>(null);
   const bodyInputRef = useRef<HTMLInputElement>(null);
+
+  const [letterZipInfo, setLetterZipInfo] = useState<{ files: string[] } | null>(null);
+  const [letterZipError, setLetterZipError] = useState<string | null>(null);
+  const [letterZipUploading, setLetterZipUploading] = useState(false);
+  const letterZipInputRef = useRef<HTMLInputElement>(null);
+
+  const [letterPdfInfo, setLetterPdfInfo] = useState<{ createdAt: string } | null>(null);
+  const [letterPdfError, setLetterPdfError] = useState<string | null>(null);
+  const [letterPdfUploading, setLetterPdfUploading] = useState(false);
+  const letterPdfInputRef = useRef<HTMLInputElement>(null);
 
   async function handleCvUpload() {
     const file = cvInputRef.current?.files?.[0];
@@ -412,6 +430,23 @@ function DocumentsSection() {
     }
   }
 
+  async function handleCvZipUpload() {
+    const file = cvZipInputRef.current?.files?.[0];
+    if (!file) return;
+    setCvZipUploading(true);
+    setCvZipError(null);
+    try {
+      const result = await uploadCanonicalCvZip(file);
+      setCvZipInfo({ family: result.family, slotCount: result.slotCount, assetCount: result.assetCount ?? 0 });
+      setCvInfo(null); // this upload is now the canonical CV
+      setCvPdfInfo(null);
+    } catch (err) {
+      setCvZipError(err instanceof ApiError ? err.message : 'Errore imprevisto');
+    } finally {
+      setCvZipUploading(false);
+    }
+  }
+
   async function handleLetterUpload() {
     const main = mainInputRef.current?.files?.[0];
     const info = infoInputRef.current?.files?.[0];
@@ -429,6 +464,40 @@ function DocumentsSection() {
       setLetterError(err instanceof ApiError ? err.message : 'Errore imprevisto');
     } finally {
       setLetterUploading(false);
+    }
+  }
+
+  async function handleLetterZipUpload() {
+    const file = letterZipInputRef.current?.files?.[0];
+    if (!file) return;
+    setLetterZipUploading(true);
+    setLetterZipError(null);
+    try {
+      const result = await uploadCanonicalCoverLetterZip(file);
+      setLetterZipInfo({ files: result.files });
+      setLetterInfo(null);
+      setLetterPdfInfo(null);
+    } catch (err) {
+      setLetterZipError(err instanceof ApiError ? err.message : 'Errore imprevisto');
+    } finally {
+      setLetterZipUploading(false);
+    }
+  }
+
+  async function handleLetterPdfUpload() {
+    const file = letterPdfInputRef.current?.files?.[0];
+    if (!file) return;
+    setLetterPdfUploading(true);
+    setLetterPdfError(null);
+    try {
+      const result = await uploadCanonicalCoverLetterPdf(file);
+      setLetterPdfInfo({ createdAt: result.createdAt });
+      setLetterInfo(null);
+      setLetterZipInfo(null);
+    } catch (err) {
+      setLetterPdfError(err instanceof ApiError ? err.message : 'Errore imprevisto');
+    } finally {
+      setLetterPdfUploading(false);
     }
   }
 
@@ -466,6 +535,25 @@ function DocumentsSection() {
       </div>
 
       <div className="documents-upload">
+        <strong>Oppure: progetto CV completo (.zip)</strong>
+        <p className="settings-hint">
+          Uno zip con il tuo .tex e gli asset che usa (immagini, .cls, font). Deve contenere
+          esattamente un file .tex; tutto il resto viene copiato accanto ad esso ad ogni
+          candidatura, così i riferimenti relativi funzionano in compilazione.
+        </p>
+        <input type="file" accept=".zip" ref={cvZipInputRef} />
+        <button type="button" className="link-btn" disabled={cvZipUploading} onClick={handleCvZipUpload}>
+          {cvZipUploading ? 'Carico…' : 'Carica zip'}
+        </button>
+        {cvZipInfo && (
+          <p className="saved-note">
+            Caricato ✓ — layout {cvZipInfo.family}, {cvZipInfo.slotCount} sezioni modificabili, {cvZipInfo.assetCount} asset
+          </p>
+        )}
+        {cvZipError && <p className="tailor-error">{cvZipError}</p>}
+      </div>
+
+      <div className="documents-upload">
         <strong>Cover letter (main.tex + info.tex + body.tex)</strong>
         <div className="documents-upload-fields">
           <label>main.tex <input type="file" accept=".tex" ref={mainInputRef} /></label>
@@ -477,6 +565,35 @@ function DocumentsSection() {
         </button>
         {letterInfo && <p className="saved-note">Caricato ✓ — {letterInfo.files.join(', ')}</p>}
         {letterError && <p className="tailor-error">{letterError}</p>}
+      </div>
+
+      <div className="documents-upload">
+        <strong>Oppure: progetto cover letter completo (.zip)</strong>
+        <p className="settings-hint">
+          Uno zip con main.tex, info.tex, body.tex e qualsiasi asset (es. una firma). Stesso
+          risultato dei tre file separati sopra, in un unico upload.
+        </p>
+        <input type="file" accept=".zip" ref={letterZipInputRef} />
+        <button type="button" className="link-btn" disabled={letterZipUploading} onClick={handleLetterZipUpload}>
+          {letterZipUploading ? 'Carico…' : 'Carica zip'}
+        </button>
+        {letterZipInfo && <p className="saved-note">Caricato ✓ — {letterZipInfo.files.join(', ')}</p>}
+        {letterZipError && <p className="tailor-error">{letterZipError}</p>}
+      </div>
+
+      <div className="documents-upload">
+        <strong>Oppure: cover letter già pronta (PDF)</strong>
+        <p className="settings-hint">
+          Nessuna personalizzazione per candidatura possibile su un PDF — verrà allegato così
+          com'è ad ogni candidatura. Sostituisce il bundle sopra come documento canonico (vale
+          l'ultimo caricato).
+        </p>
+        <input type="file" accept="application/pdf" ref={letterPdfInputRef} />
+        <button type="button" className="link-btn" disabled={letterPdfUploading} onClick={handleLetterPdfUpload}>
+          {letterPdfUploading ? 'Carico…' : 'Carica PDF'}
+        </button>
+        {letterPdfInfo && <p className="saved-note">Caricato ✓ — usato così com'è, nessuna personalizzazione</p>}
+        {letterPdfError && <p className="tailor-error">{letterPdfError}</p>}
       </div>
     </div>
   );

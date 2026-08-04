@@ -132,6 +132,7 @@ export interface CanonicalCvInfo {
   id: string;
   family: string;
   slotCount: number;
+  assetCount?: number;
   createdAt: string;
 }
 
