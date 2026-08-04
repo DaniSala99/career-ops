@@ -16,6 +16,23 @@ export function fetchTopEvaluations(limit = 10): Promise<EvaluationEntry[]> {
   return apiFetch<EvaluationEntry[]>(`/evaluate?limit=${limit}`);
 }
 
+export interface PipelineRunSummary {
+  candidatesFound: number;
+  liveExcluded: number;
+  prescoreExcluded: number;
+  evaluated: number;
+  budgetStopped: boolean;
+  digest: { sent: boolean; reason?: string; entryCount?: number } | null;
+  errors: { jobId: string | null; error: string }[];
+}
+
+// Manual "run now" — the scheduled pipeline only fires once a day at the
+// user's digestHour; this calls the same server-side function immediately
+// (see server/README.md's modules/pipeline routes).
+export function runPipelineNow(): Promise<PipelineRunSummary> {
+  return apiFetch<PipelineRunSummary>('/pipeline/run', { method: 'POST' });
+}
+
 export function recordSwipe(jobId: string, direction: SwipeDirection, reason?: string): Promise<unknown> {
   return apiFetch('/swipes', {
     method: 'POST',
