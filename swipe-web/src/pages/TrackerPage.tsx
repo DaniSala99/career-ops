@@ -3,11 +3,13 @@ import {
   fetchApplications, updateApplicationStatus, triggerApplyAnalysis,
   tailorCvForApplication, tailorCoverLetterForApplication, downloadTailoredPdf,
   fetchCanonicalCv, fetchCanonicalCoverLetter, fetchBundleFile,
-  prepareApplication,
+  prepareApplication, triggerApplyEmail,
 } from '../lib/queries';
 import type { CompileResult, ApplyPreviewReport } from '../lib/queries';
 import { DiffModal } from '../components/DiffModal';
 import { ApplyPreviewModal } from '../components/ApplyPreviewModal';
+import { ApplyEmailModal } from '../components/ApplyEmailModal';
+import { ChatModal } from '../components/ChatModal';
 import type { ApplicationEntry, ApplicationStatus, ApplyAnalysisVerdict } from '../lib/types';
 import { ApiError } from '../lib/api';
 
@@ -32,11 +34,13 @@ const COLUMN_LABELS: Record<ApplicationStatus, string> = {
   skip: 'Skip',
 };
 
-// Fase 5's classifier verdict, roadmap's own three-class naming.
+// Fase 5's classifier verdict, roadmap's own naming — 'email' added in D7.4
+// (server/DECISIONS.md).
 const MODE_BADGE: Record<ApplyAnalysisVerdict['mode'], { emoji: string; label: string }> = {
   auto: { emoji: '🟢', label: 'Auto' },
   assisted: { emoji: '🟡', label: 'Assistita' },
   manual: { emoji: '🔴', label: 'Manuale' },
+  email: { emoji: '📧', label: 'Via email' },
 };
 
 // Analysis runs in the background server-side (fire-and-forget on the
@@ -78,6 +82,10 @@ export function TrackerPage() {
   const [applyPreparing, setApplyPreparing] = useState<Set<string>>(new Set());
   const [applyErrors, setApplyErrors] = useState<Record<string, string>>({});
   const [applyPreview, setApplyPreview] = useState<{ applicationId: string; company: string; report: ApplyPreviewReport } | null>(null);
+  const [generatingEmail, setGeneratingEmail] = useState<Set<string>>(new Set());
+  const [emailErrors, setEmailErrors] = useState<Record<string, string>>({});
+  const [viewingEmail, setViewingEmail] = useState<{ company: string; subject: string; body: string; recipientEmail: string } | null>(null);
+  const [chattingWith, setChattingWith] = useState<{ applicationId: string; company: string } | null>(null);
 
   function reload() {
     fetchApplications().then(setEntries).catch((err) => setError(err.message));
@@ -206,6 +214,24 @@ export function TrackerPage() {
     }
   }
 
+  async function generateApplyEmail(applicationId: string, company: string) {
+    setGeneratingEmail((current) => new Set(current).add(applicationId));
+    setEmailErrors((current) => { const next = { ...current }; delete next[applicationId]; return next; });
+    try {
+      const draft = await triggerApplyEmail(applicationId);
+      setViewingEmail({ company, subject: draft.subject, body: draft.body, recipientEmail: draft.recipientEmail });
+    } catch (err) {
+      const message = err instanceof ApiError ? err.message : 'Errore imprevisto';
+      setEmailErrors((current) => ({ ...current, [applicationId]: message }));
+    } finally {
+      setGeneratingEmail((current) => {
+        const next = new Set(current);
+        next.delete(applicationId);
+        return next;
+      });
+    }
+  }
+
   function handleDrop(status: ApplicationStatus) {
     // Returns the actual drop handler — must NOT call setState here itself:
     // this factory runs during render (onDrop={handleDrop(status)} below), so
@@ -253,6 +279,10 @@ export function TrackerPage() {
             applyPreparing={applyPreparing}
             applyErrors={applyErrors}
             onPrepareApplication={runPrepareApplication}
+            generatingEmail={generatingEmail}
+            emailErrors={emailErrors}
+            onGenerateApplyEmail={generateApplyEmail}
+            onOpenChat={(applicationId, company) => setChattingWith({ applicationId, company })}
           />
         ))}
       </div>
@@ -283,6 +313,10 @@ export function TrackerPage() {
               applyPreparing={applyPreparing}
               applyErrors={applyErrors}
               onPrepareApplication={runPrepareApplication}
+              generatingEmail={generatingEmail}
+              emailErrors={emailErrors}
+              onGenerateApplyEmail={generateApplyEmail}
+              onOpenChat={(applicationId, company) => setChattingWith({ applicationId, company })}
             />
           ))}
         </div>
@@ -294,6 +328,24 @@ export function TrackerPage() {
           report={applyPreview.report}
           applicationId={applyPreview.applicationId}
           onClose={() => setApplyPreview(null)}
+        />
+      )}
+
+      {viewingEmail && (
+        <ApplyEmailModal
+          company={viewingEmail.company}
+          subject={viewingEmail.subject}
+          body={viewingEmail.body}
+          recipientEmail={viewingEmail.recipientEmail}
+          onClose={() => setViewingEmail(null)}
+        />
+      )}
+
+      {chattingWith && (
+        <ChatModal
+          applicationId={chattingWith.applicationId}
+          company={chattingWith.company}
+          onClose={() => setChattingWith(null)}
         />
       )}
     </div>
@@ -319,12 +371,17 @@ interface ColumnProps {
   applyPreparing: Set<string>;
   applyErrors: Record<string, string>;
   onPrepareApplication: (applicationId: string, company: string) => void;
+  generatingEmail: Set<string>;
+  emailErrors: Record<string, string>;
+  onGenerateApplyEmail: (applicationId: string, company: string) => void;
+  onOpenChat: (applicationId: string, company: string) => void;
 }
 
 function KanbanColumn({
   label, entries, isDragOver, onDragOver, onDragLeave, onDrop, onStatusChange,
   analyzing, onAnalyze, tailoring, tailorErrors, tailorResults, onTailor, diffLoading, onOpenDiff,
   applyPreparing, applyErrors, onPrepareApplication,
+  generatingEmail, emailErrors, onGenerateApplyEmail, onOpenChat,
 }: ColumnProps) {
   return (
     <div
@@ -354,6 +411,13 @@ function KanbanColumn({
               )}
             </div>
             <a className="kanban-card-role" href={job.url} target="_blank" rel="noreferrer">{job.title}</a>
+            <button
+              type="button"
+              className="link-btn kanban-analyze-btn"
+              onClick={() => onOpenChat(application.id, job.company)}
+            >
+              💬 Chat
+            </button>
             {application.appliedAt && (
               <span className="kanban-card-date">Candidata: {new Date(application.appliedAt).toLocaleDateString()}</span>
             )}
@@ -389,6 +453,19 @@ function KanbanColumn({
                 </button>
                 {applyErrors[application.id] && <span className="tailor-error">{applyErrors[application.id]}</span>}
               </div>
+            )}
+            {applyAnalysis?.mode === 'email' && (
+              <>
+                <button
+                  type="button"
+                  className="link-btn kanban-analyze-btn"
+                  disabled={generatingEmail.has(application.id)}
+                  onClick={() => onGenerateApplyEmail(application.id, job.company)}
+                >
+                  {generatingEmail.has(application.id) ? 'Genero la bozza…' : 'Genera bozza email'}
+                </button>
+                {emailErrors[application.id] && <span className="tailor-error">{emailErrors[application.id]}</span>}
+              </>
             )}
             {/* Accessible/mobile fallback for the drag gesture — a touch
                device dragging a native draggable div between columns is

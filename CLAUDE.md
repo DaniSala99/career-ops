@@ -5,12 +5,9 @@
 ## Current fork priority: the multi-user "job swipe" service
 
 This fork (DaniSala99/career-ops) is actively building a multi-user backend service on top
-of the upstream career-ops CLI tool — see `@ROADMAP-APP.md` for the original full plan (imported
-below), `ROADMAP-APP-V2.md` for the current-state audit and the next-steps plan updated with
-everything learned building it, and `server/DECISIONS.md` for the architectural decisions already
-made (D1-D5+).
-
-@ROADMAP-APP.md
+of the upstream career-ops CLI tool — see `ROADMAP-APP.md` for the current-state audit and the
+next-steps plan updated with everything learned building it, and `server/DECISIONS.md` for the
+architectural decisions already made (D1-D5+).
 
 **At the start of every session in this repo**, before doing anything else:
 
@@ -110,7 +107,7 @@ made (D1-D5+).
    phone/LinkedIn from the profile, and a stored standing answer correctly matched to the page's
    real "Why Anthropic?" open question), 22 correctly left blank each with a specific reason —
    including every custom dropdown and the page's hidden reCAPTCHA token field, neither ever
-   touched. See `ROADMAP-APP-V2.md` for the consolidated, up-to-date state/decisions/open-doubts
+   touched. See `ROADMAP-APP.md` for the consolidated, up-to-date state/decisions/open-doubts
    audit and the reordered next-steps plan — check it (and both READMEs) fresh each session rather
    than trusting this note, since those are the one place this can't silently drift.
    **A later session closed two more of Fase 6's remaining gaps.** First, the CV budget-retry gap:
@@ -138,6 +135,46 @@ made (D1-D5+).
    was found and restarted — see `server/README.md`'s `modules/tailor` for the full story. Only two
    Fase 6 gaps remain open: HTML upload, and PDF ingestion's path (b) (parsing a PDF into an
    editable canonical document — a different, riskier feature, deliberately not attempted).
+   **A later session recovered part of a branch that had diverged and been discarded earlier the
+   same day** (`app-ready-session-2026-08-03`, local-only, never pushed — see `server/DECISIONS.md`
+   D14 for the full story, surfaced while answering an unrelated question about the last pushed
+   commit). That branch had built its own parallel Fase 6/7/multi-LLM work on top of the
+   from-scratch generation approach D8 replaced, so most of it stayed discarded — but three pieces
+   were rewritten to run on top of D8 instead and merged in: **multi-LLM bring-your-own-key**
+   (`modules/llm`, D11.2/D13 — hosted Anthropic stays default; a user can bring their own
+   Anthropic/Gemini/OpenAI-compatible key or point at a local Ollama; credentials encrypted at rest
+   with AES-256-GCM), **a chat layer per application** (`modules/chat`, D11.3/D12 — an additional
+   conversational layer whose "regenerate CV/cover letter" actions now call D8's own tailoring
+   functions directly, having lost the original's `extraInstructions` free-text parameter since D8
+   has no equivalent hook), and **a fourth Fase 5 verdict, apply-via-email** (D11.4 — a mailto:
+   DOM link or JD-text fallback triggers a simplified `modes/email.md`-style draft via
+   `modules/tailor/run-apply-email.mjs`). D8's `run-cv-tailor.mjs`/`run-cover-letter-tailor.mjs`
+   and `modules/evaluate/run-evaluate.mjs` were migrated from the old single-provider
+   `evaluate/llm-client.mjs` (now deleted, along with `anthropic-client.mjs`/`gemini-client.mjs`)
+   onto the recovered multi-provider dispatcher as part of this merge — they hadn't needed to,
+   before, because BYOK didn't exist on D8's own line yet. **Deliberately not recovered**, because
+   they contradicted decisions already in force on this line: that branch's own from-scratch
+   document generation (D8 had already replaced it — same reason as the first paragraph of this
+   note), a `modules/apply-execute` that clicks a real "Submit application" button on Greenhouse
+   behind a second confirmation call (contradicts D9's "no route in this codebase ever clicks a
+   real submit button," a stricter stance than that branch's own "V1 scoped, one ATS, full human
+   gate"), and a PDF-import-to-markdown path for the canonical CV (would have produced a document
+   D8's `.tex`-only tailoring pipeline can't read). Verified after merging: `node --check` on every
+   server file, `tsc -b`/`oxlint` clean on `swipe-web/`, a real `drizzle-kit generate` against the
+   merged schema (net new: `llm_credentials`, `chat_messages`, the `llm_provider` enum, `'email'`
+   added to `apply_mode` — everything else that branch's migrations touched turned out to already
+   exist on this line under different names), and a live run against real Postgres/Redis with the
+   existing dev user: BYOK save/activate/delete round-tripped correctly, and evaluate/D8's CV
+   tailoring/chat send/chat regenerate-cv all correctly reached the real Gemini API boundary
+   (`API_KEY_INVALID` on a fake key) through the newly-migrated dispatcher — the same "reached the
+   real external boundary" bar every other module in this project is held to. One real bug was
+   caught this way and confirmed pre-existing (not introduced by the merge): a stray canonical CV
+   row from an earlier verification session had `file_url: null`, which crashed the PDF-as-is
+   attach path — a data issue in the shared dev DB, not a code defect; left as encountered after
+   confirming it predated this session. Not verified: the recovered BYOK/chat/apply-email
+   functionality has no test run against this exact merged code from before the merge — every
+   "verified end-to-end" claim for those three attached to the discarded branch's now-superseded
+   version of the code, not this one.
 
 Note: this section lives in `CLAUDE.md` (not `modes/_custom.md`) specifically so it travels with
 `git clone`/Codespaces — `modes/_custom.md` is gitignored (local-machine-only by design, see its

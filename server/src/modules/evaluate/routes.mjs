@@ -3,6 +3,7 @@ import { CvNotFoundError } from './documents-repo.mjs';
 import { MalformedReportError } from './parse-summary.mjs';
 import { listTopEvaluations } from './evaluations-repo.mjs';
 import { requireAuth } from '../auth/require-auth.mjs';
+import { LlmCredentialsMissingError, LlmModelNotConfiguredError } from '../llm/resolve.mjs';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -40,6 +41,10 @@ export default async function evaluateRoutes(app) {
         return { error: err.message };
       }
       if (err instanceof InsufficientJdError || err instanceof MalformedReportError) {
+        reply.code(422);
+        return { error: err.message };
+      }
+      if (err instanceof LlmCredentialsMissingError || err instanceof LlmModelNotConfiguredError) {
         reply.code(422);
         return { error: err.message };
       }

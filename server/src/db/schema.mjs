@@ -32,8 +32,13 @@ export const applicationStatusEnum = pgEnum('application_status', [
 // Mirrors config/profile.yml → spend_tier.
 export const spendTierEnum = pgEnum('spend_tier', ['economy', 'standard', 'premium']);
 
-// Fase 5 — classificazione del processo di application.
-export const applyModeEnum = pgEnum('apply_mode', ['auto', 'assisted', 'manual']);
+// Fase 5 — classificazione del processo di application. 'email' added in D7.4
+// (server/DECISIONS.md): a job whose only apply path is a mailto: link or an
+// email address named in the JD itself — distinct from 'manual' (a form that
+// exists but needs a human) because the follow-up action is different (draft
+// an email, not fill a form) and the roadmap's own vision explicitly asked
+// for this as a separate fourth path, not a sub-case of 'manual'.
+export const applyModeEnum = pgEnum('apply_mode', ['auto', 'assisted', 'manual', 'email']);
 
 export const swipeDirectionEnum = pgEnum('swipe_direction', ['left', 'right', 'up', 'save']);
 
@@ -45,6 +50,21 @@ export const swipeDirectionEnum = pgEnum('swipe_direction', ['left', 'right', 'u
 // form (Fase 7 — modules/apply's prepareApplication), stored so the review
 // step doesn't require re-running Playwright to see what was filled.
 export const cvFormatEnum = pgEnum('cv_format', ['markdown', 'latex', 'html', 'pdf', 'pdf_uploaded', 'png']);
+
+// Fase 6 chat layer (D9, server/DECISIONS.md) — the model never speaks as
+// 'system' in a stored row; the system prompt is rebuilt fresh per call
+// (chat/chat-prompt.mjs) from live context (CV, JD, evaluation), not stored
+// as conversation history.
+export const chatRoleEnum = pgEnum('chat_role', ['user', 'assistant']);
+
+// Multi-LLM (D7.2 confirmed, D10 in server/DECISIONS.md). 'anthropic_hosted'
+// (default) is today's D4 funnel using this SERVER's own key — no
+// llm_credentials row needed. The other three are bring-your-own-key/endpoint:
+// 'anthropic' (user's own Anthropic key, same funnel shape), 'gemini', and
+// 'openai_compatible' — which also covers a local Ollama (its HTTP API is
+// OpenAI-compatible at /v1, so it's the same client pointed at a different
+// baseUrl, not a fourth provider implementation — see D10).
+export const llmProviderEnum = pgEnum('llm_provider', ['anthropic_hosted', 'anthropic', 'gemini', 'openai_compatible']);
 
 // ── users ────────────────────────────────────────────────────────────────
 // Doubles as better-auth's `user` model (see ../auth.mjs) — name/emailVerified/
@@ -62,6 +82,9 @@ export const users = pgTable('users', {
   spendTier: spendTierEnum('spend_tier').notNull().default('standard'),
   digestHour: integer('digest_hour').notNull().default(8), // local hour, 0-23
   digestEnabled: boolean('digest_enabled').notNull().default(true),
+  // D7.2/D10: which LLM this user's evaluate/tailor/chat calls actually use.
+  // 'anthropic_hosted' (default) needs no llm_credentials row — see below.
+  llmProvider: llmProviderEnum('llm_provider').notNull().default('anthropic_hosted'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
@@ -91,6 +114,30 @@ export const applicantProfiles = pgTable('applicant_profiles', {
   customAnswers: jsonb('custom_answers').notNull().default([]),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+// ── llm_credentials ──────────────────────────────────────────────────────
+// Bring-your-own-key/endpoint storage (D7.2 confirmed, D10 in DECISIONS.md).
+// One row per (user, provider) — a user could keep more than one provider's
+// credentials saved even though only users.llmProvider is "active" at a
+// time, so switching back doesn't require re-entering a key. Never
+// 'anthropic_hosted' here (that path uses this SERVER's own key from
+// config.mjs, not a per-user row).
+export const llmCredentials = pgTable('llm_credentials', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  provider: llmProviderEnum('provider').notNull(),
+  // AES-256-GCM ciphertext (modules/llm/crypto.mjs), never the plaintext key.
+  // Null for an endpoint that needs no key (e.g. a local Ollama via
+  // openai_compatible with no auth configured).
+  encryptedApiKey: text('encrypted_api_key'),
+  baseUrl: text('base_url'), // openai_compatible only — e.g. a local Ollama's http://host:11434/v1
+  economyModel: varchar('economy_model', { length: 128 }), // overrides the provider's built-in default when set
+  premiumModel: varchar('premium_model', { length: 128 }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  userProviderUnique: uniqueIndex('llm_credentials_user_provider_unique').on(t.userId, t.provider),
+}));
 
 // ── sessions / accounts / verifications (better-auth) ──────────────────────
 // Standard better-auth schema (id/userId/token/... field lists per its docs),
@@ -224,16 +271,18 @@ export const swipes = pgTable('swipes', {
 }));
 
 // ── documents ────────────────────────────────────────────────────────────
-// The canonical CV lives as markdown (baseCv, format='markdown', applicationId=null);
-// tailored per-application copies are separate rows. See DECISIONS.md / ROADMAP Fase 6.
+// The canonical CV/cover-letter (applicationId=null) is the user's own
+// uploaded .tex (or a PDF-as-is, format='pdf_uploaded'); tailored
+// per-application copies are separate rows patched in place. See
+// DECISIONS.md D8 / ROADMAP Fase 6.
 export const documents = pgTable('documents', {
   id: uuid('id').primaryKey().defaultRandom(),
   userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
   applicationId: uuid('application_id'), // null = canonical/base document, not tailored
-  kind: varchar('kind', { length: 32 }).notNull(), // 'cv' | 'cover_letter'
+  kind: varchar('kind', { length: 32 }).notNull(), // 'cv' | 'cover_letter' | 'application_email'
   format: cvFormatEnum('format').notNull(),
   content: text('content'), // markdown or .tex source; null for pdf_uploaded
-  fileUrl: text('file_url'), // storage pointer for rendered/uploaded PDFs
+  fileUrl: text('file_url'), // storage pointer (lib/file-storage.mjs) for rendered/uploaded PDFs and cover-letter bundles
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
   userIdx: index('documents_user_idx').on(t.userId),
@@ -258,6 +307,28 @@ export const applications = pgTable('applications', {
 }, (t) => ({
   userJobUnique: uniqueIndex('applications_user_job_unique').on(t.userId, t.jobId),
   userStatusIdx: index('applications_user_status_idx').on(t.userId, t.status),
+}));
+
+// ── chat_messages ────────────────────────────────────────────────────────
+// D9 (server/DECISIONS.md, D7.3 confirmed): one conversation per application
+// — applicationId itself is the conversation key, no separate "conversations"
+// table (a 1:1 relationship needs no extra join entity). Auto-seeded with a
+// zero-cost first message on a right/up swipe (chat/seed.mjs, reusing the
+// evaluation report already generated by the daily pipeline — never a fresh
+// LLM call just to say hello). CV/cover-letter regeneration from within the
+// chat stays a deliberate action (routes.mjs's /regenerate-cv,
+// /regenerate-cover-letter), never automatic — same cost-gating philosophy
+// as the rest of Fase 6, confirmed by the user over the roadmap's literal
+// "auto-generate on every like" framing.
+export const chatMessages = pgTable('chat_messages', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  applicationId: uuid('application_id').notNull().references(() => applications.id, { onDelete: 'cascade' }),
+  role: chatRoleEnum('role').notNull(),
+  content: text('content').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  applicationIdx: index('chat_messages_application_idx').on(t.applicationId),
 }));
 
 // ── apply_analyses ───────────────────────────────────────────────────────

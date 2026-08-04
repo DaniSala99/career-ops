@@ -11,11 +11,15 @@ import {
   uploadCanonicalCoverLetter,
   fetchApplicantProfile,
   updateApplicantProfile,
+  fetchLlmCredentials,
+  saveLlmCredential,
+  deleteLlmCredential,
+  type LlmCredentialSummary,
 } from '../lib/queries';
 import type { ApplicantProfile, CustomAnswer } from '../lib/queries';
 import { TagListEditor } from '../components/TagListEditor';
 import { ApiError } from '../lib/api';
-import type { SearchProfile, UserSettings } from '../lib/types';
+import type { LlmProvider, SearchProfile, UserSettings } from '../lib/types';
 
 const TIMEZONES = ['UTC', 'Europe/Rome', 'Europe/London', 'America/New_York', 'America/Los_Angeles', 'Asia/Tokyo'];
 
@@ -70,6 +74,180 @@ function UserPrefsForm() {
         </select>
       </div>
       {saved && <span className="saved-note">Salvato ✓</span>}
+    </div>
+  );
+}
+
+const PROVIDER_LABELS: Record<LlmProvider, string> = {
+  anthropic_hosted: 'Anthropic (incluso nel servizio)',
+  anthropic: 'Anthropic — la mia chiave',
+  gemini: 'Google Gemini',
+  openai_compatible: 'OpenAI o endpoint compatibile (incl. Ollama locale)',
+};
+
+const BYOK_PROVIDERS: LlmCredentialSummary['provider'][] = ['anthropic', 'gemini', 'openai_compatible'];
+
+/**
+ * Multi-LLM bring-your-own-key (D7.2 confirmed by the user, D10 in
+ * server/DECISIONS.md). One card per BYOK provider: saving credentials and
+ * activating that provider are deliberately separate actions — a user can
+ * save a key without switching to it yet, and switching back to a
+ * previously-saved provider needs no re-entry (server/README.md's
+ * modules/llm).
+ */
+function LlmCredentialForm({
+  provider, summary, isActive, onSaved, onActivate, onDeleted,
+}: {
+  provider: LlmCredentialSummary['provider'];
+  summary: LlmCredentialSummary | null;
+  isActive: boolean;
+  onSaved: () => void;
+  onActivate: () => void;
+  onDeleted: () => void;
+}) {
+  const [apiKey, setApiKey] = useState('');
+  const [baseUrl, setBaseUrl] = useState(summary?.baseUrl ?? '');
+  const [economyModel, setEconomyModel] = useState(summary?.economyModel ?? '');
+  const [premiumModel, setPremiumModel] = useState(summary?.premiumModel ?? '');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function save() {
+    setSaving(true);
+    setError(null);
+    try {
+      await saveLlmCredential(provider, {
+        apiKey: apiKey || undefined,
+        baseUrl: baseUrl || undefined,
+        economyModel: economyModel || undefined,
+        premiumModel: premiumModel || undefined,
+      });
+      setApiKey('');
+      onSaved();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Errore imprevisto');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function del() {
+    await deleteLlmCredential(provider);
+    onDeleted();
+  }
+
+  return (
+    <div className="llm-provider-card">
+      <div className="llm-provider-header">
+        <strong>{PROVIDER_LABELS[provider]}</strong>
+        {isActive && <span className="llm-active-badge">Attivo</span>}
+      </div>
+      <label className="settings-field">
+        Chiave API {summary?.hasApiKey && '(già salvata — lascia vuoto per non cambiarla)'}
+        <input
+          type="password"
+          value={apiKey}
+          onChange={(e) => setApiKey(e.target.value)}
+          placeholder={summary?.hasApiKey ? '••••••••' : provider === 'openai_compatible' ? 'opzionale per endpoint senza autenticazione' : ''}
+        />
+      </label>
+      {provider === 'openai_compatible' && (
+        <label className="settings-field">
+          Endpoint personalizzato
+          <input
+            type="text"
+            value={baseUrl}
+            onChange={(e) => setBaseUrl(e.target.value)}
+            placeholder="es. Ollama locale: http://localhost:11434/v1 — vuoto = API OpenAI reale"
+          />
+        </label>
+      )}
+      <div className="llm-model-row">
+        <label className="settings-field">
+          Modello economy
+          <input type="text" value={economyModel} onChange={(e) => setEconomyModel(e.target.value)} placeholder="default del provider" />
+        </label>
+        <label className="settings-field">
+          Modello premium
+          <input type="text" value={premiumModel} onChange={(e) => setPremiumModel(e.target.value)} placeholder="default del provider" />
+        </label>
+      </div>
+      {error && <p className="tailor-error">{error}</p>}
+      <div className="llm-provider-actions">
+        <button type="button" className="link-btn" disabled={saving} onClick={save}>{saving ? 'Salvo…' : 'Salva'}</button>
+        {summary && (
+          <button type="button" className="link-btn" onClick={onActivate} disabled={isActive}>
+            Usa questo provider
+          </button>
+        )}
+        {summary && <button type="button" className="link-btn" onClick={del}>Elimina</button>}
+      </div>
+    </div>
+  );
+}
+
+function LlmSection() {
+  const [settings, setSettings] = useState<UserSettings | null>(null);
+  const [credentials, setCredentials] = useState<LlmCredentialSummary[] | null>(null);
+  const [switching, setSwitching] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  function reload() {
+    fetchMe().then(setSettings).catch(() => {});
+    fetchLlmCredentials().then(setCredentials).catch(() => setCredentials([]));
+  }
+  useEffect(reload, []);
+
+  async function activate(provider: LlmProvider) {
+    setSwitching(true);
+    setError(null);
+    try {
+      const updated = await updateMe({ llmProvider: provider });
+      setSettings(updated);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Errore imprevisto');
+    } finally {
+      setSwitching(false);
+    }
+  }
+
+  if (!settings || credentials === null) return <p className="loading">Caricamento…</p>;
+
+  return (
+    <div className="settings-section">
+      <h3>LLM</h3>
+      <p className="cover-letter-form-hint">
+        Di default usi Anthropic incluso nel servizio. Puoi portare la tua chiave per Anthropic o
+        Gemini, o puntare a un endpoint compatibile con OpenAI (incluso un Ollama locale).
+      </p>
+      <div className="llm-provider-card">
+        <div className="llm-provider-header">
+          <strong>{PROVIDER_LABELS.anthropic_hosted}</strong>
+          {settings.llmProvider === 'anthropic_hosted' && <span className="llm-active-badge">Attivo</span>}
+        </div>
+        <div className="llm-provider-actions">
+          <button
+            type="button"
+            className="link-btn"
+            disabled={switching || settings.llmProvider === 'anthropic_hosted'}
+            onClick={() => activate('anthropic_hosted')}
+          >
+            Usa questo provider
+          </button>
+        </div>
+      </div>
+      {BYOK_PROVIDERS.map((provider) => (
+        <LlmCredentialForm
+          key={provider}
+          provider={provider}
+          summary={credentials.find((c) => c.provider === provider) ?? null}
+          isActive={settings.llmProvider === provider}
+          onSaved={reload}
+          onActivate={() => activate(provider)}
+          onDeleted={reload}
+        />
+      ))}
+      {error && <p className="tailor-error">{error}</p>}
     </div>
   );
 }
@@ -413,6 +591,7 @@ export function SettingsPage() {
   return (
     <div className="settings-page">
       <UserPrefsForm />
+      <LlmSection />
       <DocumentsSection />
       <ApplicantProfileSection />
       <SearchProfilesSection />

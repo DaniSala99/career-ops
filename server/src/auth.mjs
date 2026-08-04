@@ -23,6 +23,16 @@ export const auth = betterAuth({
     // Postgres generates every id via the column's own defaultRandom(),
     // so ids stay native `uuid` like every other table (see schema.mjs).
     database: { generateId: false },
+    // AUTH_CROSS_ORIGIN_COOKIES (Fase 9): the session cookie's default
+    // `sameSite: 'lax'` is silently dropped by browsers on cross-origin
+    // fetch()/XHR (only sent on top-level navigation/GET) — a real gap
+    // found while prepping this app for a real-world test where the
+    // frontend and API sit on two different forwarded Codespaces
+    // subdomains. `sameSite: 'none'` requires `secure: true` (HTTPS-only)
+    // by spec, which is exactly what both forwarded URLs are.
+    ...(config.auth.crossOriginCookies
+      ? { defaultCookieAttributes: { sameSite: 'none', secure: true } }
+      : {}),
   },
   user: {
     modelName: 'users',

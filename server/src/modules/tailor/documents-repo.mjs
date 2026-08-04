@@ -104,3 +104,26 @@ export async function getLatestTailoredDocument(userId, applicationId, kind) {
     .limit(1);
   return row ?? null;
 }
+
+/**
+ * Most recent already-compiled PDF for an application (format 'pdf', from
+ * compileTexAndStore, or 'pdf_uploaded', from the path-(a) as-is attach) —
+ * used by consumers that need actual PDF bytes (e.g. modules/apply-execute's
+ * form filler) rather than the LaTeX source. Never re-renders: if tailoring
+ * hasn't produced a compiled PDF yet, this returns null and the caller
+ * should ask for tailoring to run first, not attempt to render on the fly.
+ */
+export async function getLatestTailoredPdfDocument(userId, applicationId, kind) {
+  const [row] = await db
+    .select()
+    .from(documents)
+    .where(and(
+      eq(documents.userId, userId),
+      eq(documents.applicationId, applicationId),
+      eq(documents.kind, kind),
+      inArray(documents.format, ['pdf', 'pdf_uploaded']),
+    ))
+    .orderBy(desc(documents.createdAt))
+    .limit(1);
+  return row ?? null;
+}

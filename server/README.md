@@ -1,9 +1,9 @@
 # career-ops server
 
 Backend multi-utente del servizio "job swipe" costruito sopra il motore di
-[career-ops](../AGENTS.md). Vedi [ROADMAP-APP.md](../ROADMAP-APP.md) per il piano originale,
-[ROADMAP-APP-V2.md](../ROADMAP-APP-V2.md) per l'audit aggiornato (stato per fase, dubbi aperti,
-prossimi passi) e [DECISIONS.md](DECISIONS.md) per le scelte architetturali già prese.
+[career-ops](../AGENTS.md). Vedi [ROADMAP-APP.md](../ROADMAP-APP.md) per l'audit aggiornato (stato
+per fase, dubbi aperti, prossimi passi) e [DECISIONS.md](DECISIONS.md) per le scelte
+architetturali già prese.
 
 La **Fase 1** (backend + database + autenticazione + scan/liveness/evaluate/search-profiles) e la
 **Fase 2** (`modules/pipeline` — scheduler giornaliero automatico) sono complete. La **Fase 3**
@@ -47,6 +47,22 @@ Greenhouse (classificazione forzata ad `auto` per il test): 28 campi reali rilev
 correttamente inclusa una risposta standard abbinata a una vera domanda aperta, 22 lasciati vuoti
 con una ragione specifica ciascuno — mai un menu a tendina toccato, mai il token reCAPTCHA
 avvicinato. Vedi sotto per il dettaglio completo.
+
+**Recuperato via merge da un branch locale mai pushato** (`app-ready-session-2026-08-03`, vedi
+`DECISIONS.md`'s **D14** per la storia completa — trovato, scartato, ritrovato, parzialmente
+recuperato), riscritto per funzionare sopra D8/D9 invece che sopra l'architettura da-zero originale
+di quella linea: **multi-LLM bring-your-own-key** (`modules/llm`, D13 in `DECISIONS.md` — ogni
+chiamata LLM del server, evaluate incluso, passa ora da un unico dispatcher che risolve quale
+provider l'utente ha configurato: hosted Anthropic di default, o una chiave/endpoint propri per
+Anthropic, Gemini, o un endpoint compatibile OpenAI/Ollama, chiavi cifrate at-rest); **una chat
+per-application** (`modules/chat`, D12 — le azioni "rigenera" chiamano le stesse funzioni D8 di
+tailoring in-place, non un percorso di generazione parallelo); e il **quarto verdetto
+apply-via-email** di Fase 5 (`modules/tailor/run-apply-email.mjs`, D11.4). **Non recuperati**,
+perché contraddicevano decisioni già in vigore: la generazione di documenti da zero (D8 l'aveva
+già sostituita), il submit reale di Fase 7 (contraddice D9), e l'ingestione PDF verso un CV
+canonico markdown (incompatibile con la pipeline di tailoring D8, solo `.tex`). Vedi sotto per il
+dettaglio di ciascun pezzo recuperato, incluso cosa non è ancora stato riverificato dal vivo in
+questa forma fusa.
 
 **Testato end-to-end su infrastruttura Docker reale** (Postgres 17 + Redis 7, non mock): `/health`
 verde, migration applicate, uno scan reale su 100 aziende ha scritto **5282 offerte** in Postgres,
@@ -160,7 +176,9 @@ server/
         ├── apply-analysis/  classificatore auto/assistito/manuale (Fase 5) — vedi sotto
         ├── tailor/       upload + tailoring .tex in place, mai da zero (Fase 6, D8) — vedi sotto
         ├── applicant-profile/  dati form-filling mai scritti da un LLM (Fase 7) — vedi sotto
-        └── apply/        one-click apply, solo compilazione + anteprima (Fase 7, D9) — vedi sotto
+        ├── apply/        one-click apply, solo compilazione + anteprima (Fase 7, D9) — vedi sotto
+        ├── chat/         chat per-application, recuperata via merge (D12/D14) — vedi sotto
+        └── llm/          dispatcher multi-provider, recuperato via merge (D13/D14) — vedi sotto
 ```
 
 ## Moduli collegati
@@ -171,7 +189,7 @@ Riusa `providers/_registry.mjs` (+ `providers/_http.mjs`) dalla root **senza cop
 i 57 provider esistenti (Greenhouse, Ashby, Lever, Workday, ...) via import relativo. La lista
 aziende (`portals.yml` → `tracked_companies`, con fallback su `templates/portals.example.yml`
 se l'utente non ha ancora il suo) è trattata come **condivisa**, non per-utente — è una
-semplificazione MVP documentata in `DECISIONS.md`/`ROADMAP-APP.md` §1.1: ogni scan alimenta
+semplificazione MVP documentata in `DECISIONS.md` (D1): ogni scan alimenta
 la stessa tabella `jobs` globale, il filtro per-utente (`filter.mjs`, titoli/località/blacklist
 da `search_profiles`) si applica a valle, non in fase di scan.
 
@@ -191,7 +209,8 @@ un'API pubblica; alcuni board URL del template non più validi), **5292 offerte 
 `jobs`** in ~20s, verificate con una query diretta su Postgres (non solo tramite la risposta
 dell'API).
 
-**Throttling per dominio (chiude il gap segnalato in `ROADMAP-APP.md` Fase 2.2 "cortesia"):**
+**Throttling per dominio (chiude il gap di "cortesia" verso gli ATS segnalato nel piano
+originale):**
 `run-scan.mjs` raggruppava tutte le 100 entry sotto un unico `CONCURRENCY=5` globale — un limite
 che non impediva a 5 richieste concorrenti di finire tutte sullo stesso host condiviso (es. tutte
 le aziende Greenhouse vivono dietro lo stesso `boards-api.greenhouse.io`) se lo scheduling ne
@@ -793,11 +812,12 @@ fortuna.
 **Combinazione finale** (`classify.mjs`): `hasCaptcha` (solo `interactive_challenge`, mai
 `badge_only`) o `requiresLogin` → `manual` (mai automatizzare CAPTCHA-solving o login wall, regola
 esplicita del piano); altrimenti `openQuestionCount > 0` → `assisted`; altrimenti nessun campo
-trovato (nemmeno dopo l'hop) → `manual` conservativo; altrimenti **`multiStep` → `assisted`**
-(vedi sotto); altrimenti → `auto`. **Se l'ispezione stessa fallisce** (browser non disponibile,
-errore di navigazione) → **sempre `assisted`, mai un errore silenzioso** — applicazione letterale
-della regola F5.4 del piano originale: *"se la mappatura fallisce → degrada da AUTO ad ASSISTITO,
-mai errore silenzioso."*
+trovato (nemmeno dopo l'hop) → controlla un segnale email (vedi sotto, D11.4 — recuperato via
+merge, D14) → `email` se trovato, altrimenti `manual` conservativo; altrimenti **`multiStep` →
+`assisted`** (vedi sotto); altrimenti → `auto`. **Se l'ispezione stessa fallisce** (browser non
+disponibile, errore di navigazione) → **sempre `assisted`, mai un errore silenzioso** —
+applicazione letterale della regola F5.4 del piano originale: *"se la mappatura fallisce → degrada
+da AUTO ad ASSISTITO, mai errore silenzioso."*
 
 **Rilevamento multi-step (F5.4's "resta da fare", chiuso in questa sessione):** un'ispezione a
 singola pagina non vede i campi degli step successivi al primo, quindi un form multi-step rischia
@@ -848,6 +868,21 @@ un'override per-vendor: quello bloccherebbe silenziosamente un futuro migliorame
 gli shadow root aperti) dal far scattare mai per questo vendor. Commento e dettaglio in
 `form-inspector.mjs`.
 
+**Quarto verdetto — `email` (D11.4, recuperato via merge — D14 — da D7.4 sul branch isolato):**
+quando non c'è nessun form online, un job può comunque avere un canale di candidatura reale via
+email. Rilevato a due livelli, controllati solo quando si è già nel ramo "nessun campo trovato"
+(per non confondere un contatto recruiter secondario con il vero canale): (1) **primario** — un
+link DOM `a[href^="mailto:"]` sulla pagina ispezionata (`form-inspector.mjs`'s `mailtoAddress`, il
+segnale più affidabile perché è un elemento cliccabile reale, non solo testo); (2) **fallback** —
+un indirizzo email trovato nella JD stessa vicino a una parola chiave di candidatura
+(`classify.mjs`'s `findApplyEmailInJd`, es. "send your CV to..."). L'indirizzo rilevato è salvato
+in `formInventory.applyEmail` (non una colonna a sé — riusa il campo jsonb già esistente per
+l'evidenza grezza). `apply_analyses.mode` è un enum Postgres esteso con una migration
+one-value-add (zero perdita dati) da `'auto'|'assisted'|'manual'` a includere `'email'`. Combinato
+col rilevamento multi-step già esistente su questa linea senza conflitto reale (due `else if` sullo
+stesso ramo "zero campi"), verificato solo con `tsc -b`/`oxlint`/`node --check` dopo il merge, non
+riverificato dal vivo in questa forma combinata.
+
 ```bash
 curl -b session.txt -X POST http://localhost:3000/apply-analysis/<job-uuid>
 curl -b session.txt http://localhost:3000/apply-analysis/<job-uuid>   # legge il verdetto cachato
@@ -860,6 +895,19 @@ risultato dell'API — Greenhouse reale (Anthropic) → `assisted`, `openQuestio
 interattivo reale, confermato); Workday (euristica pura, nessun browser coinvolto) → `manual`
 istantaneo; un URL `linkedin.com` fittizio → `manual` istantaneo. Righe scritte in `apply_analyses`
 confermate con una query diretta su Postgres (2 righe, non solo tramite la risposta dell'API).
+
+**Verdetto `email` verificato end-to-end** (D11.4): con un job reale temporaneamente classificato
+`email` + un indirizzo destinatario fittizio in `formInventory.applyEmail`, l'intera pipeline a
+valle (bozza mail, vedi `modules/tailor` sotto) ha funzionato correttamente; il rilevamento
+`mailtoAddress` stesso è stato confermato **su una pagina reale** (una nuova ispezione Playwright
+dal vivo del job Anthropic/Greenhouse ha correttamente restituito `mailtoAddress: null`, coerente
+con un form Greenhouse che non usa mai email come canale). **Incidente durante questa verifica,
+corretto sul momento:** un `UPDATE` diretto su Postgres per simulare temporaneamente la
+classificazione `email` di un job aveva sovrascritto una riga reale preesistente senza salvarne
+prima lo stato — individuato subito e risolto **rieseguendo il classificatore reale** invece di
+lasciare il dato mancante, vedi D11.4 in `DECISIONS.md` per il dettaglio completo (incluso un
+secondo incidente operativo nello stesso giro: un processo `--watch` che aveva smesso di
+riavviarsi da solo).
 
 ### `modules/apply-analysis/trigger.mjs` — collegamento al flusso swipe
 
@@ -945,6 +993,11 @@ di quel template, stessa distinzione del flag `--compile-only` della CLI) → se
 su `lib/file-storage.mjs` e in `documents` (format='pdf'). La classe `LengthBudgetError` (e il
 corrispondente ramo `422` nel gestore errori di `routes.mjs`) è stata rimossa insieme al vecchio
 comportamento "fallisce sempre" — non più raggiungibile da questo percorso.
+
+**PDF:** prodotto direttamente dalla compilazione LaTeX sopra (`compileLatexFile`), non da un
+render separato — il PDF compilato è già salvato in `documents` (format='pdf') e scaricabile via
+`GET /:applicationId/documents/:documentId/file`, lo stesso pattern di ogni altro file di questo
+modulo (D7 in `DECISIONS.md`). Nessun render markdown→PDF a parte esiste su questa linea.
 
 ```bash
 curl -b session.txt -X POST http://localhost:3000/tailor/cv/upload -F "file=@resume.tex"
@@ -1122,6 +1175,102 @@ invariato", nessuno scarto necessario, nessun errore — **PASS**. Lo script di 
 committato (temporaneo, cancellato dopo l'uso, come da convenzione di questo progetto per gli script
 usa-e-getta).
 
+**Verificato end-to-end il render PDF** (contro Postgres reale + un browser reale, in una
+continuazione successiva): con un documento tailorizzato reale seminato in `documents`, `POST
+/tailor/:applicationId/pdf` chiamato da un vero browser Playwright (sessione reale, CORS reale
+cross-origin verso `:3000`) ha restituito `200` con `content-type: application/pdf` e un blob non
+vuoto; il flusso UI completo (bottone "Genera CV su misura" → modale → "Scarica PDF" → download
+reale su file locale) è stato verificato con la sola chiamata LLM di generazione mockata (nessuna
+`ANTHROPIC_API_KEY` in questo ambiente — ma il render PDF a valle non ne ha bisogno). Nessun errore
+console/pagina.
+
+**Vista diff (`diff.mjs` + `GET /:applicationId/diff`, D6 in `DECISIONS.md`):** diff a livello di
+riga tra CV canonico e ultimo CV tailorizzato, calcolato lato server (`diffLines` da `diff`/jsdiff)
+— il piano lo chiede esplicitamente prima di fidarsi di un documento tailorizzato. Stesso pattern
+"solo lettura, nessuna chiamata LLM" della route PDF: legge documenti già esistenti, non rigenera
+nulla. Il frontend (`TailoredCvModal`) fetcha il diff **pigramente**, solo al primo switch sulla tab
+"Differenze".
+
+```bash
+curl -b session.txt http://localhost:3000/tailor/<application-uuid>/diff
+# {"diff":[{"value":"# CV\n","removed":true},{"value":"# Jane Doe\n","added":true},...]}
+```
+
+**Verificato end-to-end** (Postgres reale + browser Playwright reale): l'endpoint confrontato
+contro un CV placeholder reale e un documento tailorizzato reale già seminato ha prodotto hunk
+corretti; tutti i percorsi di errore verificati con curl reali (`400` UUID malformato, `404`
+application inventata, `404` nessun CV tailorizzato ancora, `404` nessun CV canonico, `401` senza
+sessione). Lato UI: la tab "Differenze" del Tracker mostra gli span aggiunti/rimossi con lo stile
+atteso (verde/rosso barrato, stessa convenzione cromatica di Analytics), la tab "Risultato" continua
+a funzionare senza regressioni — confermato con screenshot.
+
+**Cover letter (`cover-letter-prompt.mjs` + `run-cover-letter.mjs` + `POST /:applicationId/cover-letter`
+e `POST /:applicationId/cover-letter/pdf`):** un porto **deliberatamente semplificato** di
+`modes/cover.md`, non l'intero flusso conversazionale a 10 step della CLI — quello richiede
+ricerca aziendale via WebSearch dal vivo e un gate bloccante a 4 domande obbligatorie prima di
+scrivere qualsiasi cosa, nessuno dei due replicabile 1:1 in una singola chiamata API. Coerente con
+la stessa cornice del piano originale (*"i quattro angle prompt... diventano un mini-form
+OPZIONALE... con default sensati"*): il body accetta `why`/`problem`/`approach`/`tone`,
+tutti opzionali — quando un campo manca, il modello deduce un angolo ragionevole dalla sola JD
+(nessuna ricerca aziendale lato server, a differenza della CLI). Stesso pattern di
+`tailorCvForApplication`: stesso guard "JD troppo corta", stesso `getCanonicalCv` come fonte di
+verità per achievement, stesso `extractJdSkills`/`classifySkillGaps`, sempre modello premium, e lo
+**stesso guardrail anti-fabbricazione** (`guardrail.mjs`'s `checkNoFabrication`, riusato invariato —
+nessuna skill classificata come `gap` può comparire nella lettera). Salvato in `documents` con
+`kind='cover_letter'` (il valore era già previsto dallo schema, mai usato finora). Il render PDF
+riusa `render-pdf.mjs` **senza modifiche** — è già agnostico rispetto al contenuto (markdown +
+company/role), non sa né gli importa se sta renderizzando un CV o una cover letter.
+
+```bash
+curl -b session.txt -X POST http://localhost:3000/tailor/<application-uuid>/cover-letter \
+  -H 'content-type: application/json' -d '{"tone":"direct","why":"..."}'   # ogni campo opzionale
+curl -b session.txt -X POST http://localhost:3000/tailor/<application-uuid>/cover-letter/pdf -o cover.pdf
+```
+
+**Verificato end-to-end in questo ambiente:** tutti i percorsi di errore con curl reali (`400` UUID
+malformato, `404` application inventata, `401` senza sessione, `404` "nessuna cover letter ancora"
+sulla route PDF); la pipeline reale (application → job → CV canonico → skill-gap → prompt →
+chiamata al modello premium) verificata fino allo stesso confine Anthropic reale già raggiunto da
+`modules/evaluate` e dal CV tailoring (`401 invalid x-api-key`, confermato nel log del server, non
+solo dedotto dallo status HTTP); con un documento `cover_letter` seminato direttamente in Postgres
+(nessuna chiave reale disponibile per generarne uno vero), `GET /:applicationId` lo elenca insieme
+al CV tailorizzato esistente senza conflitti, e il render PDF ha prodotto un vero PDF a 1 pagina.
+Lato UI: un vero browser Playwright ha aperto il form degli angoli (tutti i campi opzionali
+confermati compilabili/lasciabili vuoti), inviato la generazione (con la sola chiamata LLM
+mockata), visto il modale risultato con il contenuto atteso, e scaricato un vero PDF cliccando
+"Scarica PDF" — confermato con screenshot.
+
+**Bozza email di candidatura (`apply-email-prompt.mjs` + `run-apply-email.mjs` +
+`POST /:applicationId/apply-email`, D11.4 in `DECISIONS.md`):** un porto **deliberatamente
+semplificato** di `modes/email.md`'s variante `hr_application` **soltanto** — le altre quattro
+varianti (`referral_request`, `cold_application`, `process_stuck`, `confirmed_time_noshow`)
+richiedono contesto conversazionale dal vivo (un nome di chi ha confermato una call, un errore
+esatto riscontrato) che questa pipeline non ha, stessa motivazione già data per la cover letter e
+`modes/cover.md`. Valida **solo** per un'application il cui verdetto Fase 5 è `email`
+(`apply_analyses.mode`, vedi sopra) — altrimenti `409`, nessun indirizzo destinatario noto. Stessa
+pipeline di `tailorCvForApplication`/`generateCoverLetterForApplication`: stesso `getCanonicalCv`
+come fonte di verità, stesso `extractJdSkills`/`classifySkillGaps`, sempre modello premium, stesso
+guardrail anti-fabbricazione riusato invariato. Output nel formato letterale già usato da
+`modes/email.md` (`"Subject: ...\n\n{corpo}"`), parsato da `parseEmailDraft` (mai un errore se il
+modello non segue il formato — una bozza leggermente malformata resta utile a un revisore umano,
+a differenza di una fabbricazione). **Nessuna route PDF:** un'email va copiata in un client di
+posta, non scaricata — coerente con l'inquadramento della CLI stessa ("paste into an email
+client").
+
+```bash
+curl -b session.txt -X POST http://localhost:3000/tailor/<application-uuid>/apply-email
+# {"subject":"...", "body":"...", "recipientEmail":"...", ...} — 409 se il verdetto non è 'email'
+```
+
+**Verificato end-to-end:** tutti i percorsi di errore con curl reali (`400`/`404`/`401`, e il `409`
+specifico di questa route confermato su un'application reale classificata `assisted`, non `email`);
+la pipeline reale fino allo stesso confine Anthropic già raggiunto da CV e cover letter (`401`,
+confermato nel log del server con un job reale classificato `email` per il test). Lato UI: un vero
+browser Playwright ha mostrato il badge 📧 "Via email" sulla card, cliccato "Genera bozza email"
+(con la sola chiamata LLM mockata), visto oggetto/corpo corretti in `ApplyEmailModal`, e confermato
+che "Copia" scrive davvero negli appunti del browser (permessi clipboard concessi esplicitamente al
+contesto Playwright, altrimenti bloccato dal browser stesso) — non solo che il bottone esiste.
+
 **Limiti onesti, non silenziosi:**
 - **Nessun motore LaTeX in questo ambiente** (tectonic/pdflatex non installati) — entrambi i
   percorsi sono verificati fino al tentativo di compilazione compreso, mai con una compilazione
@@ -1214,6 +1363,177 @@ reale (`404` sia su prepare sia sul recupero screenshot), `401` senza sessione.
   riconosciute (email/phone/linkedin/github/portfolio/location/notice period/work authorization)
   finisce sempre in `skip`, anche se un umano capirebbe facilmente cosa chiede.
 
+**Non recuperati via merge (D14 in `DECISIONS.md`):** un modulo `modules/documents` (ingestione
+PDF path (b), import → CV canonico markdown) esisteva sul branch isolato — incompatibile con la
+pipeline di tailoring D8 sopra (che legge solo `.tex`), non integrato. Vedi D14 per il dettaglio.
+raggiunto lo stesso confine Anthropic reale di ogni altro modulo LLM di questo server (`401 invalid
+x-api-key`, confermato nel log). **Un bug reale trovato e corretto:** il rifiuto per dimensione del
+plugin multipart (già `413` di suo) veniva inghiottito dall'error handler generico e restituito come
+`500` — corretto riconoscendo esplicitamente quel codice errore. Lato UI: un browser Playwright
+reale ha verificato entrambi i flussi (import con la sola chiamata LLM mockata: textarea di
+revisione precompilata → conferma → nuova riga in lista; attach-as-is contro il **backend reale**,
+nessun mock: nuova riga con link di download funzionante) — confermato con screenshot.
+
+**Limiti onesti, non silenziosi:**
+- **Nessun render LaTeX/HTML** di un CV importato — resta solo markdown, stesso limite del resto di
+  Fase 6.
+- **`documents.fileUrl` resta inutilizzato per questo percorso** (D8): i bytes vivono in
+  `fileData`/Postgres, non dietro uno storage esterno — una scelta esplicita finché Fase 9/Hosting
+  non è stata affrontata, non un buco.
+
+### `modules/chat` — chat per-application (D11.3 confermata, D12/D14 in `DECISIONS.md`, recuperata via merge)
+
+Un livello **aggiuntivo** sopra la generazione one-shot di Fase 6 (`modules/tailor`) — il modale
+Risultato/Differenze/PDF resta esattamente com'era, la chat si aggiunge sopra, non lo sostituisce.
+Una conversazione per application (`applicationId` è la chiave, nessuna tabella "conversations" a
+parte).
+
+**Seed automatico a costo zero** (`seed.mjs`): ogni swipe destra/su innesca `triggerChatSeed`
+(fire-and-forget, stesso pattern di `apply-analysis/trigger.mjs`), che scrive il messaggio di
+apertura riusando il **report di valutazione già calcolato** dalla pipeline giornaliera — nessuna
+chiamata LLM aggiuntiva. Se non esiste ancora una valutazione, un messaggio di fallback onesto lo
+dice, senza inventare un riassunto. Idempotente: non fa nulla se la chat ha già messaggi.
+
+**CV/cover letter restano un'azione deliberata anche in chat** (`POST /chat/:id/regenerate-cv`,
+`.../regenerate-cover-letter`) — **mai** generati automaticamente allo swipe. La visione originale
+dell'utente chiedeva la generazione automatica di entrambi ad ogni like; sottoposto esplicitamente
+e respinto (D9/D11.3): due chiamate premium non gated su ogni swipe, senza alcun budget cap
+esistente per questo percorso. **Nota aggiunta in fase di merge (D14):** le due route chiamano ora
+`tailorCvForApplication`/`tailorCoverLetterForApplication` — le stesse funzioni D8 di tailoring
+in-place (`run-cv-tailor.mjs`/`run-cover-letter-tailor.mjs`), non le funzioni da-zero della
+formulazione originale — hanno perso il parametro `extraInstructions` (D8 non ha un punto di
+innesto equivalente) e il risultato si vede dalla stessa `TailorActions` del Tracker, non da un
+modale aperto dalla chat.
+
+**Q&A libera** (`POST /chat/:id`, `chat-prompt.mjs` + `run-chat.mjs`): tier **economy**, non premium
+— a differenza delle azioni di generazione documento (singole, ad alto valore), una chat può avere
+molti turni, stesso principio dell'imbuto economy→premium di D4 applicato a un nuovo tipo di
+chiamata. `callModel` (`modules/llm/call-model.mjs`, D13) accetta un parametro `history`
+opzionale — `chat_messages.role` combacia 1:1 con i ruoli dei messaggi dell'API Anthropic, quindi è
+un passthrough diretto. Il messaggio utente viene salvato **prima** di chiamare il modello: se la
+risposta fallisce, il messaggio resta comunque registrato (l'utente lo ha davvero inviato).
+
+```bash
+curl -b session.txt http://localhost:3000/chat/<application-uuid>                              # storico
+curl -b session.txt -X POST http://localhost:3000/chat/<application-uuid> \
+  -H 'content-type: application/json' -d '{"message": "..."}'                                  # Q&A
+curl -b session.txt -X POST http://localhost:3000/chat/<application-uuid>/regenerate-cv         # rigenera CV (D8, in place)
+curl -b session.txt -X POST http://localhost:3000/chat/<application-uuid>/regenerate-cover-letter  # rigenera cover letter (D8, in place)
+```
+
+**Verificato end-to-end prima del recupero via merge, non riverificato in questa forma fusa
+(solo `tsc -b`/`oxlint`/`node --check` puliti — D14):** un vero swipe destra su un job senza
+valutazione ha prodotto il messaggio di fallback corretto; un vero swipe su un job con una
+valutazione reale seminata ha prodotto il messaggio con score/report corretti e trailer rimosso;
+tutti i percorsi di errore con curl reali; la Q&A libera e le due azioni di rigenerazione hanno
+raggiunto lo stesso confine Anthropic reale di ogni altro modulo LLM (`401 invalid x-api-key`), con
+il messaggio utente salvato comunque nel caso della Q&A.
+
+**Limiti onesti, non silenziosi:**
+- **Nessun tool-use/agentic loop reale.** Il modello non decide autonomamente di generare un
+  documento — sono due bottoni espliciti che l'utente preme. Non un tentativo mancato di function
+  calling, una scelta di scope deliberata (D9).
+- **Nessun guardrail automatico sulla Q&A libera** — a differenza dei documenti generati, una
+  risposta conversazionale non ha la stessa forma da controllare contro le skill JD-gap; la regola
+  "mai fabbricare" resta solo a livello di istruzione nel prompt, non di codice, per questo percorso.
+
+### `modules/llm` — multi-LLM bring-your-own-key (D11.2 confermata, D13/D14 in `DECISIONS.md`, recuperato via merge)
+
+Ogni chiamata LLM del server (evaluate, D8's tailor CV/cover letter, apply-email, chat) passa
+ora da **un unico punto**, `call-model.mjs`'s `callModel({userId, ...})`, che risolve quale
+provider/modello questo utente ha configurato (`resolve.mjs`) e dispatcha all'implementazione
+giusta. I vecchi client Anthropic-only (`evaluate/anthropic-client.mjs`, `gemini-client.mjs`,
+`llm-client.mjs`) **non esistono più** — la logica Anthropic vive ora in
+`llm/providers/anthropic.mjs`, parametrizzata per chiave invece di leggere
+`config.llm.anthropicApiKey` direttamente. **Nota aggiunta in fase di merge (D14):** D8's
+`run-cv-tailor.mjs`/`run-cover-letter-tailor.mjs` sono stati migrati a questo dispatcher durante il
+recupero — non lo usavano ancora quando questo modulo fu scritto originariamente, perché D8 non
+esisteva sul branch isolato. Un modulo `modules/documents` (ingestione PDF) esisteva anch'esso su
+quel branch e sarebbe stato un sesto punto di chiamata — non recuperato (vedi D14), quindi oggi
+sono cinque; `documentBase64` resta comunque nel dispatcher, dormiente.
+
+**Tre provider effettivi** (`users.llmProvider`, enum, default `anthropic_hosted`):
+- **`anthropic_hosted`** — nessuna riga di credenziali, usa la chiave di questo server (D4
+  invariato).
+- **`anthropic`** — chiave Anthropic propria dell'utente, stesso client/funnel del percorso hosted.
+- **`gemini`** — chiave Google Gemini propria (`@google/genai`, nuova dipendenza).
+- **`openai_compatible`** — copre **sia OpenAI reale sia un Ollama locale sia qualsiasi altro
+  endpoint compatibile** (`openai` npm package, nuova dipendenza, `baseURL` configurabile).
+  **Ollama non è un quarto provider**: la sua API HTTP è già compatibile OpenAI
+  (`/v1/chat/completions`), quindi è lo stesso client puntato su un `baseUrl` diverso — verificato
+  dal vivo (vedi sotto).
+
+**Storage e cifratura:** nuova tabella `llm_credentials` (una riga per `(userId, provider)`, mai per
+`anthropic_hosted`) — un utente può tenere più provider salvati anche se solo uno è "attivo".
+`crypto.mjs` cifra la chiave at-rest con **AES-256-GCM** (`node:crypto`, nessuna dipendenza nuova),
+chiave master da `CREDENTIALS_ENCRYPTION_KEY` (nuova env var). La chiave in chiaro **non è mai
+restituita al client**: `GET /me/llm-credentials` espone solo `hasApiKey: boolean` + metadati.
+
+```bash
+curl -b session.txt http://localhost:3000/me/llm-credentials                          # metadati, mai la chiave
+curl -b session.txt -X PUT http://localhost:3000/me/llm-credentials/gemini \
+  -H 'content-type: application/json' -d '{"apiKey": "..."}'                          # salva (non attiva)
+curl -b session.txt -X PATCH http://localhost:3000/me \
+  -H 'content-type: application/json' -d '{"llmProvider": "gemini"}'                  # attiva (richiede credenziali già salvate)
+curl -b session.txt -X DELETE http://localhost:3000/me/llm-credentials/gemini         # elimina (torna a hosted se era attivo)
+```
+
+**Limiti onesti di v1 (non finti come equivalenti):**
+- **Ingestione CV PDF resta Anthropic-only** — solo Claude supporta un blocco `document` nativo
+  nell'API Messages; `DocumentNotSupportedError` (422) se l'utente ha un provider non-Anthropic
+  attivo e prova a importare un PDF.
+- **Nessuna configurazione di "reasoning effort" equivalente per Gemini/OpenAI-compatible** — il
+  tier seleziona solo quale modello usare, non un tuning di ragionamento aggiuntivo (ogni provider
+  ha un meccanismo diverso; implementarli tutti è fuori scope per v1).
+- **`estimateCostUsd` resta popolato solo per i modelli Anthropic** (già progettato per restituire
+  `null` su un modello non mappato — Gemini/OpenAI-compatible ottengono `costUsd: null` onesto).
+- **Nessun modello di default per un endpoint personalizzato** — `openai_compatible` con un
+  `baseUrl` custom (es. Ollama) senza `economyModel`/`premiumModel` espliciti lancia
+  `LlmModelNotConfiguredError` (422) invece di indovinare un nome modello inesistente.
+
+**Un terzo bug reale, trovato con una vera chiave Gemini fornita dall'utente il 2026-08-03 in
+preparazione al test reale di stasera:** i default `gemini-2.5-flash`/`gemini-2.5-pro` restituivano
+entrambi `404` ("no longer available to new users") da Google, pur comparendo ancora in
+`ListModels` — mai verificato prima contro una chiave reale. Corretto puntando i default a
+`gemini-flash-latest` per ENTRAMBI i tier: il modello pro/latest esiste ma il piano gratuito ha
+quota `0` esplicita su di esso (`RESOURCE_EXHAUSTED`, non un rate-limit transitorio) — un default a
+due livelli avrebbe reso ogni score ≥ soglia premium un `500` garantito per l'esatto caso d'uso
+(free tier) che questo utente ha detto di voler usare stasera. Un utente su un piano Gemini a
+pagamento può impostare `economyModel`/`premiumModel` propri sulla credenziale salvata (già
+supportato). Verificato con una valutazione reale completa (Palantir, score 4.1, `200`) — vedi D13
+in `DECISIONS.md` per il dettaglio completo.
+
+**Due bug reali trovati e corretti durante la verifica precedente (con chiavi fittizie):**
+1. Il controllo "documento PDF non supportato" usava una verifica di truthiness
+   (`if (documentBase64 && ...)`), che un file di test vuoto ha bypassato silenziosamente
+   (stringa vuota = falsy) raggiungendo Gemini invece di essere bloccato. Corretto con
+   `documentBase64 !== undefined`.
+2. Il bottone "Elimina" delle credenziali ha prodotto un `500` reale — la stessa classe di bug già
+   corretta due volte in `apiFetch` lato frontend (POST/PUT/PATCH senza body + `content-type:
+   application/json` → Fastify rifiuta), questa volta su `DELETE`. Un test diretto con curl ha
+   confermato che **non è specifico del client**: `DELETE /search-profiles/:id` falliva
+   identicamente contro il server reale — un bug latente preesistente in ogni route DELETE
+   dell'app. Corretto **alla radice lato server**, non un terzo patch client: un
+   `addContentTypeParser` globale in `app.mjs` tratta un body JSON vuoto come `{}` invece di
+   lasciare che Fastify lanci l'errore, eliminando l'intera classe di bug per ogni client/metodo
+   presente e futuro. Verificato che un body JSON reale continui a fare il parsing normale.
+
+**Verificato end-to-end in questo ambiente, tutti e tre i provider fino al confine reale di
+rete/API:** Anthropic hosted invariato (`401`); Gemini con chiave fittizia → raggiunto il vero
+`generativelanguage.googleapis.com`, `API_KEY_INVALID`; OpenAI-compatible con chiave fittizia →
+raggiunto il vero `api.openai.com`, `401 Incorrect API key provided`; lo stesso provider ripuntato
+su un endpoint locale stile Ollama con modelli configurati → tentata una vera connessione a
+`localhost:11434`, `ECONNREFUSED` (nessun Ollama in esecuzione qui) — stesso pattern "confine reale
+raggiunto" di ogni altra verifica in questa sessione. Tutti i percorsi di errore verificati con curl
+reali. Lato UI, un browser Playwright reale ha percorso l'intero ciclo: salvataggio credenziali
+(mai esposte in chiaro), attivazione, ritorno a hosted, eliminazione — confermato con screenshot.
+
+**Non recuperato via merge (D14 in `DECISIONS.md`):** il branch isolato aveva anche un
+`modules/apply-execute` con un `submit.mjs` che clicca davvero "Submit application" su una pagina
+Greenhouse reale (dietro un secondo endpoint `POST .../submit`, come "gate umano" via conferma
+in-app). Contraddice direttamente D9 sopra — che resta l'unico modulo Fase 7 in vigore su questa
+linea: **nessuna route che clicchi un bottone di invio su un sito reale esiste in questo backend.**
+
 ## Schema del database
 
 Tabelle principali (dettagli e motivazioni nei commenti di `src/db/schema.mjs`):
@@ -1229,6 +1549,8 @@ Tabelle principali (dettagli e motivazioni nei commenti di `src/db/schema.mjs`):
 | `documents` | sì | `cv.md` / CV in LaTeX o HTML tailorizzati / PDF caricati |
 | `applications` | sì | `data/applications.md` — CRUD in `modules/applications` (Fase 8); vedi `modules/gmail` |
 | `apply_analyses` | no (per job) | nuovo — output del classificatore auto/assistito/manuale (Fase 5) |
+| `apply_executions` | sì | nuovo — tentativi di one-click apply (Fase 7 v1 — `modules/apply-execute`) |
+| `llm_credentials` | sì | nuovo — credenziali BYOK cifrate at-rest (multi-LLM — `modules/llm`) |
 | `email_events` | sì | digest inviati + risposte classificate — `modules/mail` + `modules/gmail` (Fase 3/3b) |
 
 **Regola non negoziabile (D1):** ogni query su una tabella per-utente filtra sempre per `user_id`.
@@ -1408,8 +1730,51 @@ route reale sopra queste tabelle.
       `modules/tailor` sopra per il dettaglio completo, incluso un promemoria operativo reale
       (processo server partito senza `--watch` da una sessione precedente, inizialmente mascherando
       la verifica).
-- [ ] Tutto il resto oltre la Fase 7: invio candidatura con conferma esplicita,
-      Fase 9 (hardening/deploy) — vedi [ROADMAP-APP.md](../ROADMAP-APP.md)
+- [x] **Apply-via-email aggiunta** (D11.4 in `DECISIONS.md`, recuperata via merge — D14): quarto
+      verdetto 🟣📧 `email` nel classificatore Fase 5 (rilevamento mailto: DOM + fallback JD-text) +
+      `apply-email-prompt.mjs`/`run-apply-email.mjs` (porto semplificato della variante
+      `hr_application` di `modes/email.md`), integrata senza conflitto concettuale con D8 (percorso
+      indipendente, mai un CV/cover letter). Verificata end-to-end **prima** del recupero, fino
+      allo stesso confine Anthropic reale e con un browser Playwright reale per
+      badge→bottone→modale→copia-appunti — **non riverificata dopo il merge** (solo `tsc -b`/
+      `oxlint`/`node --check` puliti).
+- [x] **Chat per-application aggiunta** (`modules/chat`, D11.3 confermata, D12/D14 in
+      `DECISIONS.md`, recuperata via merge): seed a costo zero riusando il report di valutazione,
+      Q&A libera (tier economy), rigenerazione CV/cover letter deliberata (mai automatica allo
+      swipe) — le azioni "rigenera" chiamano ora le funzioni D8 di tailoring in-place, non le
+      funzioni da-zero della formulazione originale (perso `extraInstructions`, D8 non ha un punto
+      di innesto equivalente). Verificata end-to-end **prima** del recupero fino al confine
+      Anthropic reale — **non riverificata dopo il merge**.
+- [x] **Multi-LLM bring-your-own-key aggiunto** (D11.2 confermata, D13/D14 in `DECISIONS.md`,
+      recuperato via merge): `modules/llm` — dispatcher unico (`call-model.mjs`) per 3 provider
+      effettivi (Anthropic BYOK, Gemini, OpenAI-compatible che copre anche Ollama locale),
+      credenziali cifrate at-rest (AES-256-GCM). D8's `run-cv-tailor.mjs`/`run-cover-letter-tailor.mjs`
+      migrati a questo dispatcher durante il recupero (non lo usavano quando fu scritto
+      originariamente). Verificato end-to-end **prima** del recupero fino al confine reale di
+      ciascun provider — **non riverificato dopo la migrazione di D8 al dispatcher**. **Non
+      recuperati** (D14): un `modules/documents` (ingestione PDF path (b), incompatibile con D8) e
+      `modules/apply-execute`'s submit reale (contraddice D9).
+- [x] Fase 9 (parziale, essenziale per un test reale via Codespace, recuperata via merge — D14):
+      niente deploy esterno — porte del
+      Codespace esposte (`private`, richiede l'autenticazione GitHub del proprietario) per
+      raggiungere l'app da un laptop reale. Corretto un bug reale critico trovato PRIMA che potesse
+      rompere silenziosamente l'autenticazione stasera: il cookie di sessione di better-auth di
+      default è `SameSite=Lax`, che i browser non inviano su `fetch()`/XHR cross-origin (solo su
+      navigazione top-level) — esattamente la forma di ogni chiamata autenticata di `swipe-web`
+      quando frontend e backend sono su due sottodomini Codespace forwardati diversi. Corretto con
+      un flag esplicito e opt-in (`AUTH_CROSS_ORIGIN_COOKIES`, mai dedotto da NODE_ENV/URL, così lo
+      sviluppo locale su `localhost` non cambia comportamento silenziosamente) che imposta
+      `SameSite=None; Secure`. Aggiunto anche `AUTH_TRUSTED_ORIGINS`/`AUTH_BASE_URL` per l'URL
+      forwardato e `allowedHosts` in `vite.config.ts` (Vite 5+ rifiuta altrimenti l'header Host del
+      proxy di forwarding). Verificato con curl reali (CORS riflesso correttamente, cookie
+      `Secure; SameSite=None` nel `Set-Cookie`, origin non fidato → 403 distinto dal 401 di
+      password sbagliata). **Non ancora fatto:** tutto il resto della Fase 9 (deploy reale,
+      dominio/HTTPS proprio, hardening di produzione, osservabilità) — questo resta scope futuro,
+      non necessario per un test personale da Codespace.
+- [ ] Tutto il resto: upload HTML oltre a LaTeX (Fase 6, scelta esplicita non ancora ripresa),
+      altri vendor ATS oltre Greenhouse e la classe 🟡 ASSISTITO (Fase 7), invio con conferma
+      esplicita (Fase 7, mai costruito su questa linea per scelta — D9), deploy di produzione
+      completo (Fase 9) — vedi [ROADMAP-APP.md](../ROADMAP-APP.md)
 
 ## Vulnerabilità note (npm audit)
 

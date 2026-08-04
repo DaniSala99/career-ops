@@ -1,7 +1,7 @@
 # career-ops swipe-web
 
-Fase 4 of [ROADMAP-APP.md](../ROADMAP-APP.md) (see [ROADMAP-APP-V2.md](../ROADMAP-APP-V2.md) for
-the up-to-date state/decisions/open-doubts audit): the Tinder-style discovery UI for the
+Fase 4 of [ROADMAP-APP.md](../ROADMAP-APP.md) (the up-to-date state/decisions/open-doubts audit):
+the Tinder-style discovery UI for the
 multi-user job-swipe backend in [../server](../server). **Not** the same thing as
 [../web](../web) — that's the upstream project's own single-user, local-first,
 file-reading UI for the CLI tool. This app talks to `server/`'s HTTP API over the
@@ -151,6 +151,31 @@ error, check the terminal for the real port and update `AUTH_TRUSTED_ORIGINS` to
   itself only returns a `fileUrl` pointer, not inline content. Added/removed/unchanged lines get
   distinct background colors (`--like`/`--nope` at low opacity, reusing the swipe deck's own
   color vocabulary rather than inventing a third green/red pair).
+- **📧 "Via email" badge + "Genera bozza email"** (Fase 5/6, D7.4 in
+  `server/DECISIONS.md`, `TrackerPage.tsx` + `ApplyEmailModal.tsx`) — when
+  the apply-analysis verdict for a card is `email` (no online form found,
+  only a mailto:/JD-address signal), the badge reads 📧 "Via email" instead
+  of 🟢/🟡/🔴, and a "Genera bozza email" button appears. `POST`s
+  `/tailor/:applicationId/apply-email` (a simplified port of the CLI's
+  `modes/email.md` `hr_application` variant) and opens `ApplyEmailModal` —
+  plain text, not markdown, with separate "Copia" buttons for the subject
+  and body (the point is pasting into an email client, not downloading a
+  PDF). Shows the detected recipient address plainly so the user knows
+  where the draft is meant to go.
+- **💬 Chat** (`src/components/ChatModal.tsx`, Fase 6 chat layer — D7.3
+  confirmed by the user, D9 in `server/DECISIONS.md`) — a "💬 Chat" button
+  on each Tracker card opens a per-application conversation. An ADDITIONAL
+  layer over the tailor-in-place actions above, not a replacement: clicking
+  "Rigenera CV su misura"/"Genera cover letter" inside the chat calls
+  `POST /chat/:id/regenerate-cv`/`.../regenerate-cover-letter` — the exact
+  same D8 in-place LaTeX patching (`run-cv-tailor.mjs`/
+  `run-cover-letter-tailor.mjs`) the Tracker's own "Tailor CV"/"Tailor Cover
+  letter" buttons call, no separate generation path. Free-form questions
+  ("Invia") hit `POST /chat/:id`, rendered as markdown bubbles (user
+  messages right-aligned/blue, assistant left-aligned/bordered). The
+  conversation is auto-seeded server-side on a right/up swipe (zero LLM
+  cost, reusing the already-computed evaluation report) — this component
+  only reads/appends, it never triggers that seed itself.
 - **Score detail (tap-to-flip)** (`SwipeCard.tsx`) — tapping the card (framer-motion's
   own `onTap` gesture, not `onClick` — it coexists with `drag` on the same element
   instead of firing on every drag release) flips it to show the full evaluation
@@ -200,10 +225,11 @@ error, check the terminal for the real port and update `AUTH_TRUSTED_ORIGINS` to
   non-replaced *inline* element — every bar rendered as an empty gray track with
   no colored fill at all, regardless of its `width: X%` inline style, until
   `display: block` was added.
-- **Settings** (`src/pages/SettingsPage.tsx`, Fase 4, extended in Fase 6/7) — four sections: user
-  preferences (timezone, digest hour, digest on/off, LLM spend tier — `GET`/
+- **Settings** (`src/pages/SettingsPage.tsx`, Fase 4, extended in Fase 6/7/D7.2) — five sections:
+  user preferences (timezone, digest hour, digest on/off, LLM spend tier — `GET`/
   `PATCH /me`, `server/README.md`'s `modules/settings`, which reactively
-  re-registers the user's BullMQ scheduler on save); **Documenti** (Fase 6, D8 — upload your own
+  re-registers the user's BullMQ scheduler on save); an **LLM section** (D7.2 confirmed by the
+  user, D10 in `server/DECISIONS.md` — see below); **Documenti** (Fase 6, D8 — upload your own
   canonical `.tex` CV / cover-letter bundle, see above); **Profilo candidatura** (Fase 7, D9 — the
   form-filling data `modules/apply` uses: phone/LinkedIn/GitHub/portfolio/location/work
   authorization/notice period, plus a "risposte standard" list of pattern→answer pairs for
@@ -213,6 +239,19 @@ error, check the terminal for the real port and update `AUTH_TRUSTED_ORIGINS` to
   editor — `src/components/TagListEditor.tsx` — for titles/locations/blacklist/deal-breakers).
   This is also where the feedback banner's "Vai alle Impostazioni" shortcut lands for reasons with
   no auto-applicable action.
+- **LLM section** (`SettingsPage.tsx`'s `LlmSection` + `LlmCredentialForm`) —
+  one card for hosted Anthropic (always available, no credential needed) plus
+  one card per bring-your-own-key provider (Anthropic/Gemini/OpenAI-compatible,
+  the last one also covering a local Ollama via a custom base URL). Saving
+  credentials (`PUT /me/llm-credentials/:provider`) and activating a provider
+  (`PATCH /me` with `llmProvider`) are separate actions — a saved-but-inactive
+  provider shows "Usa questo provider"; the active one shows an "Attivo"
+  badge. The API key input is always empty on load (the server never echoes
+  it back — only `hasApiKey: boolean`), with a placeholder note when one's
+  already saved so leaving it blank doesn't clear it. Every tailoring/evaluate/
+  chat call site resolves this per-user choice through `modules/llm/call-model.mjs`
+  server-side, so switching providers here changes what every one of those
+  features actually calls.
 - **"📋 Prepara candidatura (anteprima)"** (`TrackerPage.tsx`, Fase 7, D9) — shown only on a card
   whose `applyAnalysis.mode === 'auto'` (Fase 5's classifier verdict, already in the existing
   `GET /applications` LEFT JOIN, no extra fetch needed). `POST`s `/apply/:applicationId/prepare`,
@@ -223,6 +262,14 @@ error, check the terminal for the real port and update `AUTH_TRUSTED_ORIGINS` to
   states plainly that nothing was sent, with a link to the real form for the user to finish and
   submit themselves. The screenshot loads via an authenticated blob fetch
   (`fetchApplyScreenshotUrl` in `queries.ts`), same object-URL pattern as `downloadTailoredPdf`.
+
+**Note on the verification log below:** a local branch diverged from this one for most of a day
+(2026-08-03 morning) before being merged back in. Some "Verified" entries below narrate testing
+against components that existed only on that branch and were dropped during the merge because they
+contradicted D8/D9 (`TailoredCvModal`, `CoverLetterAngleForm`/`CoverLetterModal` — the from-scratch
+cover-letter generator — Settings' PDF-import `CvSection`, and `modules/apply-execute`'s real-submit
+endpoint). Left in place as an honest historical record rather than rewritten, but don't take a
+reference to any of those four as still-current — see "What's here" above for what actually ships.
 
 ## Verified
 
@@ -426,6 +473,97 @@ port-3000 PID was actually listening, and its exact command line), not assumed f
 name — the same "verify with `ps`/`lsof`, don't trust the startup log" lesson a previous session
 already learned the hard way (see `server/README.md`), now hit again from a different cause.
 
+## Verified (PDF render + diff view — later continuation)
+
+- **PDF download** — a real browser (real session cookie, real cross-origin
+  CORS to `:3000`) fetched `POST /tailor/:applicationId/pdf` directly and got
+  back a non-empty `application/pdf` blob; the full UI flow ("Genera CV su
+  misura" → modal → "Scarica PDF" → real file download) was verified with
+  only the LLM generate call mocked (the render itself needs no API key).
+- **Diff view** — against a real tailored document already seeded in
+  Postgres (the same Qonto application used for the PDF check) and the real
+  placeholder canonical CV, switching to the "Differenze" tab produced 4
+  `.diff-added` and 4 `.diff-removed` spans, confirmed via `$$eval` count
+  (not just visually), with the removed placeholder text and added tailored
+  content both present in the rendered output; switching back to
+  "Risultato" still showed the tailored markdown with no regression. A
+  screenshot confirmed the green-added/red-strikethrough-removed styling
+  reads correctly.
+
+## Verified (cover letter — later continuation)
+
+A real Playwright browser drove the full flow with only the LLM generate
+call mocked (`**/tailor/*/cover-letter` POST route, matching the same
+approach as the CV tailoring mock above — the render/download steps after
+it hit the real backend, since they need no LLM key): clicking "Genera
+cover letter" opened `CoverLetterAngleForm` (confirmed via screenshot: all
+four fields visible, all optional); filling in one field and a tone,
+submitting, opened `CoverLetterModal` with the generated markdown rendered
+correctly (headings, bullets); clicking "Scarica PDF" triggered a real
+file download (`cover-letter-Qonto.pdf`) against the real
+`POST /tailor/:applicationId/cover-letter/pdf` endpoint — confirmed via
+Playwright's `download` event, not just a click with no verification.
+
+## Verified (apply-via-email badge + draft — later continuation, D7.4)
+
+With a real job's apply-analysis temporarily set to `mode: 'email'` in
+Postgres, a real Playwright browser confirmed the Tracker card showed the
+📧 "Via email" badge (`.apply-mode-badge` text content checked directly,
+not just visually); clicking "Genera bozza email" (with only the LLM
+generate call mocked) opened `ApplyEmailModal` showing the correct
+recipient address and subject line; clicking "Copia" on the subject field
+was confirmed to actually write to the browser's clipboard
+(`navigator.clipboard.readText()` after granting `clipboard-read`/
+`clipboard-write` permissions to the Playwright context — without that
+grant the browser itself blocks the read, a test-environment detail, not
+an app bug) — not just that the button exists and shows a "Copiato ✓" label.
+
+## Verified (CV PDF ingestion — later continuation, D8)
+
+A real Playwright browser drove both upload paths in Settings' new CV
+section. "Importa e converti" (with only the LLM extraction call mocked)
+correctly showed the review textarea prefilled with the mocked draft
+markdown; clicking "Conferma import" added a new markdown row to the CV
+list (`.cv-summary-row` count/content checked directly). "Usa così com'è"
+was driven against the **real backend, no mock** (the attach path needs no
+LLM call at all) — a real PDF file (generated with Playwright) uploaded via
+`setInputFiles`, and a working "Scarica" download link appeared on the new
+row afterward, confirmed present via `$` (`a[href*="/documents/cv/"]`), not
+just visually.
+
+## Verified (chat per-application — later continuation, D7.3/D9)
+
+Against a real seeded chat (a real right-swipe on a job with a real
+evaluation triggered the server-side seed, zero LLM cost): a real Playwright
+browser opened `ChatModal` via the Tracker's "💬 Chat" button and confirmed
+the seeded assistant bubble showed the real score/report content; sending
+a free-form question showed the user's bubble appear immediately, and
+correctly surfaced an error when the real LLM call hit the same Anthropic
+boundary every other module reaches (no key in this build environment) —
+proving the user message itself still gets persisted even when the reply
+fails (checked directly against the chat history, not assumed). Clicking
+"Rigenera CV su misura" (with only that specific LLM call mocked) opened
+the **existing, unmodified** `TailoredCvModal` on top of the still-open
+chat panel with the regenerated content — direct proof the chat is an
+additive layer, not a replacement of the modal/PDF/diff work already built.
+
+## Verified (multi-LLM settings — later continuation, D7.2/D10)
+
+A real Playwright browser drove the full LLM section against the real
+backend (no mocking needed — saving/activating/deleting credentials never
+calls an external LLM API itself): 4 provider cards rendered, the hosted
+Anthropic card showed "Attivo" by default; saving a (fake-value) Gemini key
+showed the "già salvata" placeholder hint afterward; clicking "Usa questo
+provider" moved the "Attivo" badge to the Gemini card; switching back to
+hosted moved it back; clicking "Elimina" removed the saved-key hint. **A
+real bug caught live during this same run:** the "Elimina" button produced
+a 500 — the same empty-body-with-JSON-content-type bug `apiFetch` had
+already been patched for twice (POST/PUT/PATCH), this time on `DELETE`,
+which the prior fix's method list didn't cover. Fixed in `lib/api.ts`
+again (`DELETE` added to the list) — see server/README.md's `modules/llm`
+for the matching server-side root-cause fix a direct curl repro against
+`DELETE /search-profiles/:id` showed was needed independent of any client.
+
 ## What's not here yet (honest gaps, not silent ones)
 
 - **No submit action anywhere in Fase 7, by deliberate choice** (D9) — `ApplyPreviewModal.tsx` has
@@ -459,3 +597,9 @@ already learned the hard way (see `server/README.md`), now hit again from a diff
   tool available in this environment can't drive a native file picker, so only the visual
   rendering of the upload fields was verified that way; the actual multipart upload was
   verified via real `curl` requests instead (see `server/README.md`).
+- **Chat has no real tool-use/agentic loop** (D9) — the model never decides
+  on its own to regenerate a document; "Rigenera CV su misura"/"Genera cover
+  letter" are explicit buttons the user presses. A deliberate scope choice,
+  not a failed attempt at function calling.
+- **No touchscreen testing of the chat's own UI** — same untested-on-a-real-
+  device gap as the rest of this app's touch interactions.

@@ -23,9 +23,12 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
   // FST_ERR_CTP_EMPTY_JSON_BODY (confirmed via a direct curl repro triggering
   // the same 500 the UI's "Analizza" button hit) — every write method here
   // needs at least `{}`, not just the ones that happen to have real fields.
+  // DELETE added after a second real repro (the LLM settings "Elimina"
+  // button, D11.2/D13): the original fix's method list missed it, and a
+  // bodyless DELETE hits the exact same Fastify rejection.
   const needsBody = init.body === undefined
     && init.method !== undefined
-    && ['POST', 'PUT', 'PATCH'].includes(init.method.toUpperCase());
+    && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(init.method.toUpperCase());
 
   const res = await fetch(`${API_URL}${path}`, {
     ...init,

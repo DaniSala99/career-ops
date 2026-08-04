@@ -21,6 +21,7 @@ import applyAnalysisRoutes from './modules/apply-analysis/routes.mjs';
 import tailorRoutes from './modules/tailor/routes.mjs';
 import applicantProfileRoutes from './modules/applicant-profile/routes.mjs';
 import applyRoutes from './modules/apply/routes.mjs';
+import chatRoutes from './modules/chat/routes.mjs';
 
 export function buildApp() {
   const app = Fastify({
@@ -37,6 +38,33 @@ export function buildApp() {
   // DECISIONS.md) — small text files plus at most a small signature image,
   // never anything resembling a large binary, hence the modest byte cap.
   app.register(multipart, { limits: { fileSize: 5 * 1024 * 1024, files: 10 } });
+
+  // Root-cause fix (D7.2/D10 continuation) for a bug class caught live
+  // twice: any request carrying `content-type: application/json` with a
+  // truly empty body (typical of a bodyless POST/DELETE) makes Fastify's
+  // OWN default JSON parser throw FST_ERR_CTP_EMPTY_JSON_BODY
+  // (node_modules/fastify/lib/content-type-parser.js: `if (body.length ===
+  // 0) done(new FST_ERR_CTP_EMPTY_JSON_BODY())`) — independent of which
+  // client sends the request. swipe-web's apiFetch wrapper was patched
+  // twice already to always send '{}' (first for POST/PUT/PATCH, then
+  // again for DELETE after the LLM-settings "Elimina" button hit the same
+  // 500 a curl repro against `DELETE /search-profiles/:id` confirmed is
+  // NOT client-specific) — patching every client forever is fragile
+  // compared to fixing it once here: an empty body under this content-type
+  // is treated as `{}`, matching what every route handler already expects
+  // when a caller sends no fields to update/delete.
+  app.addContentTypeParser('application/json', { parseAs: 'string' }, (request, body, done) => {
+    if (body.length === 0) {
+      done(null, {});
+      return;
+    }
+    try {
+      done(null, JSON.parse(body));
+    } catch (err) {
+      err.statusCode = 400;
+      done(err, undefined);
+    }
+  });
 
   app.get('/health', async (_request, reply) => {
     const checks = { db: 'unknown', redis: 'unknown' };
@@ -77,6 +105,7 @@ export function buildApp() {
   app.register(tailorRoutes, { prefix: '/tailor' });
   app.register(applicantProfileRoutes, { prefix: '/me/applicant-profile' });
   app.register(applyRoutes, { prefix: '/apply' });
+  app.register(chatRoutes, { prefix: '/chat' });
 
   app.addHook('onClose', async () => {
     await Promise.all([closeDatabaseConnection(), closeRedisConnection(), closeHeadlessBrowser()]);

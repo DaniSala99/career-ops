@@ -5,6 +5,7 @@ import type {
   ApplicationStatus,
   DiscardInsight,
   EvaluationEntry,
+  LlmProvider,
   SearchProfile,
   SearchProfileInput,
   SwipeDirection,
@@ -46,8 +47,37 @@ export function fetchMe(): Promise<UserSettings> {
   return apiFetch<UserSettings>('/me');
 }
 
-export function updateMe(patch: Partial<Pick<UserSettings, 'timezone' | 'spendTier' | 'digestHour' | 'digestEnabled'>>): Promise<UserSettings> {
+export function updateMe(patch: Partial<Pick<UserSettings, 'timezone' | 'spendTier' | 'digestHour' | 'digestEnabled' | 'llmProvider'>>): Promise<UserSettings> {
   return apiFetch<UserSettings>('/me', { method: 'PATCH', body: JSON.stringify(patch) });
+}
+
+// Multi-LLM bring-your-own-key (D7.2/D10, server/DECISIONS.md).
+export interface LlmCredentialSummary {
+  provider: Exclude<LlmProvider, 'anthropic_hosted'>;
+  baseUrl: string | null;
+  economyModel: string | null;
+  premiumModel: string | null;
+  hasApiKey: boolean;
+  updatedAt: string;
+}
+
+export interface LlmCredentialInput {
+  apiKey?: string;
+  baseUrl?: string;
+  economyModel?: string;
+  premiumModel?: string;
+}
+
+export function fetchLlmCredentials(): Promise<LlmCredentialSummary[]> {
+  return apiFetch<LlmCredentialSummary[]>('/me/llm-credentials');
+}
+
+export function saveLlmCredential(provider: LlmCredentialSummary['provider'], input: LlmCredentialInput): Promise<LlmCredentialSummary> {
+  return apiFetch<LlmCredentialSummary>(`/me/llm-credentials/${provider}`, { method: 'PUT', body: JSON.stringify(input) });
+}
+
+export function deleteLlmCredential(provider: LlmCredentialSummary['provider']): Promise<unknown> {
+  return apiFetch(`/me/llm-credentials/${provider}`, { method: 'DELETE' });
 }
 
 export function fetchSearchProfiles(): Promise<SearchProfile[]> {
@@ -279,4 +309,53 @@ export async function fetchApplyScreenshotUrl(applicationId: string): Promise<st
   if (!res.ok) throw new ApiError(res.status, `screenshot fetch failed with status ${res.status}`);
   const blob = await res.blob();
   return URL.createObjectURL(blob);
+}
+
+// Application-email draft (D7.4) — only valid when the application's Fase 5
+// verdict is 'email' (server returns 409 otherwise). No PDF counterpart:
+// meant to be copy-pasted into an email client, not downloaded.
+export interface ApplyEmailDraft {
+  id: string;
+  subject: string;
+  body: string;
+  recipientEmail: string;
+}
+
+export function triggerApplyEmail(applicationId: string): Promise<ApplyEmailDraft> {
+  return apiFetch<ApplyEmailDraft>(`/tailor/${applicationId}/apply-email`, { method: 'POST' });
+}
+
+// Fase 6 chat layer (D7.3 confirmed by the user, D9 in server/DECISIONS.md)
+// — an additional conversational layer over the one-shot generation above,
+// not a replacement. One conversation per application, auto-seeded
+// server-side on a right/up swipe (zero LLM cost, reuses the evaluation
+// report already computed) — this app never triggers the seed itself, only
+// reads/appends to what the server already created.
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  createdAt: string;
+}
+
+export function fetchChatMessages(applicationId: string): Promise<ChatMessage[]> {
+  return apiFetch<ChatMessage[]>(`/chat/${applicationId}`);
+}
+
+export function sendChatMessage(applicationId: string, message: string): Promise<ChatMessage> {
+  return apiFetch<ChatMessage>(`/chat/${applicationId}`, { method: 'POST', body: JSON.stringify({ message }) });
+}
+
+// Both regenerate actions stay deliberate (never automatic) — same
+// cost-gating philosophy as "Genera CV su misura"/"Genera cover letter" in
+// the Tracker; this just gives the chat its own entry points into the same
+// backend generation (run-cv-tailor.mjs/run-cover-letter-tailor.mjs, D8's
+// in-place LaTeX patching — no free-text instructions, same as the Tracker
+// buttons).
+export function regenerateCvViaChat(applicationId: string): Promise<{ message: ChatMessage; result: CvTailorResult }> {
+  return apiFetch(`/chat/${applicationId}/regenerate-cv`, { method: 'POST' });
+}
+
+export function regenerateCoverLetterViaChat(applicationId: string): Promise<{ message: ChatMessage; result: CoverLetterTailorResult }> {
+  return apiFetch(`/chat/${applicationId}/regenerate-cover-letter`, { method: 'POST' });
 }

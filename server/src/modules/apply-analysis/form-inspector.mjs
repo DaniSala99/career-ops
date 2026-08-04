@@ -128,6 +128,19 @@ async function inspectCurrentPage(page) {
     hasNextOnlyButton && 'Next/Continue button with no submit button on page',
   ].filter(Boolean);
 
+  // D7.4 (server/DECISIONS.md): a mailto: link is a strong, unambiguous
+  // signal the ATS has no online form at all — the posting wants a
+  // human-sent email instead. Checked on the DOM (an explicit link),
+  // not just the JD text, because a mailto href is a much stronger signal
+  // than a plain email address appearing anywhere in the posting prose (a
+  // recruiter contact for questions, not necessarily the apply channel).
+  const mailtoAddress = await page.evaluate(() => {
+    const link = document.querySelector('a[href^="mailto:"]');
+    if (!link) return null;
+    const href = link.getAttribute('href') || '';
+    return href.replace(/^mailto:/i, '').split('?')[0].trim() || null;
+  });
+
   return {
     url: page.url(),
     fieldCounts,
@@ -137,7 +150,46 @@ async function inspectCurrentPage(page) {
     submitButtonLabels,
     multiStep,
     multiStepSignals,
+    mailtoAddress,
   };
+}
+
+/**
+ * Navigates to a job's apply page, following the single "APPLY" link hop
+ * when the posting page itself has no form (Lever's shape) — shared with
+ * modules/apply-execute's field mapper (Fase 7) so the hop logic has one
+ * implementation, not two copies that could drift apart.
+ *
+ * @param {import('playwright').Page} page
+ * @param {string} url
+ * @returns {Promise<{fieldCount: number, followedApplyLink: boolean}>}
+ */
+export async function navigateToApplyPage(page, url) {
+  await page.goto(url, { waitUntil: 'domcontentloaded', timeout: NAVIGATE_TIMEOUT_MS });
+  await page.waitForTimeout(HYDRATION_WAIT_MS);
+
+  let fieldCount = await countFormFields(page);
+  let followedApplyLink = false;
+
+  // Single hop only (never chase a chain of redirects/links) — confirmed
+  // live this is exactly what Lever needs (posting page has 0 fields, one
+  // "APPLY" link to a separate page with the real form) and what
+  // Greenhouse does NOT need (form already inline).
+  if (fieldCount < MIN_FIELDS_BEFORE_FOLLOWING_APPLY_LINK) {
+    const applyHref = await page.evaluate(() => {
+      const candidates = Array.from(document.querySelectorAll('a'));
+      const match = candidates.find((a) => /^apply$/i.test((a.innerText || '').trim()) && a.href);
+      return match?.href ?? null;
+    });
+    if (applyHref) {
+      await page.goto(applyHref, { waitUntil: 'domcontentloaded', timeout: NAVIGATE_TIMEOUT_MS });
+      await page.waitForTimeout(HYDRATION_WAIT_MS);
+      fieldCount = await countFormFields(page);
+      followedApplyLink = true;
+    }
+  }
+
+  return { fieldCount, followedApplyLink };
 }
 
 /**
@@ -153,30 +205,7 @@ export async function inspectApplicationForm(url) {
   const context = await browser.newContext(LIVENESS_CONTEXT_OPTIONS);
   try {
     const page = await context.newPage();
-    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: NAVIGATE_TIMEOUT_MS });
-    await page.waitForTimeout(HYDRATION_WAIT_MS);
-
-    let fieldCount = await countFormFields(page);
-    let followedApplyLink = false;
-
-    // Single hop only (never chase a chain of redirects/links) — confirmed
-    // live this is exactly what Lever needs (posting page has 0 fields, one
-    // "APPLY" link to a separate page with the real form) and what
-    // Greenhouse does NOT need (form already inline).
-    if (fieldCount < MIN_FIELDS_BEFORE_FOLLOWING_APPLY_LINK) {
-      const applyHref = await page.evaluate(() => {
-        const candidates = Array.from(document.querySelectorAll('a'));
-        const match = candidates.find((a) => /^apply$/i.test((a.innerText || '').trim()) && a.href);
-        return match?.href ?? null;
-      });
-      if (applyHref) {
-        await page.goto(applyHref, { waitUntil: 'domcontentloaded', timeout: NAVIGATE_TIMEOUT_MS });
-        await page.waitForTimeout(HYDRATION_WAIT_MS);
-        fieldCount = await countFormFields(page);
-        followedApplyLink = true;
-      }
-    }
-
+    const { fieldCount, followedApplyLink } = await navigateToApplyPage(page, url);
     const inventory = await inspectCurrentPage(page);
     return { ok: true, inventory: { ...inventory, followedApplyLink, totalFieldCount: fieldCount } };
   } catch (err) {

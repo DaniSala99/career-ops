@@ -33,9 +33,25 @@ const schema = z.object({
 
   EVAL_PREMIUM_SCORE_THRESHOLD: z.coerce.number().min(1).max(5).default(3.8),
 
+  // D11.2/D13: encrypts each user's bring-your-own LLM API key at rest
+  // (modules/llm/crypto.mjs, AES-256-GCM) — required only once a user
+  // actually saves BYOK credentials; optional here so existing hosted-only
+  // deployments don't need it until they use that feature. Generate with
+  // `openssl rand -hex 32` (exactly 32 raw bytes / 64 hex chars).
+  CREDENTIALS_ENCRYPTION_KEY: z.string().regex(/^[0-9a-f]{64}$/i, 'CREDENTIALS_ENCRYPTION_KEY must be 64 hex chars (32 bytes) — generate with `openssl rand -hex 32`').optional(),
+
   AUTH_SECRET: z.string().min(32, 'AUTH_SECRET must be at least 32 characters — generate one with `openssl rand -base64 32`'),
   AUTH_BASE_URL: z.string().url().optional(),
   AUTH_TRUSTED_ORIGINS: z.string().optional(), // comma-separated
+  // Fase 9 (real-world test prep): better-auth's session cookie defaults to
+  // `sameSite: 'lax'`, which browsers will NOT send on a cross-origin
+  // fetch()/XHR (only on top-level navigations and GET) — exactly the shape
+  // of every authenticated call swipe-web makes. Fine for plain localhost
+  // dev (same-site enough in practice); breaks the moment frontend and API
+  // sit on genuinely different origins, e.g. two different GitHub Codespaces
+  // port-forwarding subdomains. An explicit opt-in, not inferred from
+  // NODE_ENV/URLs, so local dev behavior never silently changes.
+  AUTH_CROSS_ORIGIN_COOKIES: z.coerce.boolean().default(false),
 
   SCAN_CRON: z.string().default('0 6 * * *'), // daily 06:00 UTC
   CANDIDATE_WINDOW_DAYS: z.coerce.number().int().positive().default(14),
@@ -88,6 +104,7 @@ export const config = {
       ? parsed.data.GEMINI_MODEL_PREMIUM
       : parsed.data.ANTHROPIC_MODEL_PREMIUM,
     premiumScoreThreshold: parsed.data.EVAL_PREMIUM_SCORE_THRESHOLD,
+    credentialsEncryptionKey: parsed.data.CREDENTIALS_ENCRYPTION_KEY,
   },
 
   auth: {
@@ -96,6 +113,7 @@ export const config = {
     trustedOrigins: parsed.data.AUTH_TRUSTED_ORIGINS
       ? parsed.data.AUTH_TRUSTED_ORIGINS.split(',').map((s) => s.trim())
       : [],
+    crossOriginCookies: parsed.data.AUTH_CROSS_ORIGIN_COOKIES,
   },
 
   pipeline: {

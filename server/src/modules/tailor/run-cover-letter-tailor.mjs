@@ -5,10 +5,9 @@ import { readFile } from 'fs/promises';
 import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { config } from '../../config.mjs';
 import { getApplication } from '../applications/repo.mjs';
 import { getJobById } from '../scan/jobs-repo.mjs';
-import { callModel } from '../evaluate/llm-client.mjs';
+import { callModel } from '../llm/call-model.mjs';
 import { estimateCostUsd } from '../evaluate/pricing.mjs';
 import { extractJdSkills, classifySkillGaps } from '../../../../jd-skill-gap.mjs';
 import { buildLetterManifest, applyLetterPatches } from '../../../../lib/letter-content.mjs';
@@ -147,8 +146,8 @@ export async function tailorCoverLetterForApplication(userId, applicationId) {
     role: job.title,
   });
 
-  const model = config.llm.premiumModel;
-  const result = await callModel({ model, systemPrompt, userMessage, tier: 'premium' });
+  const result = await callModel({ userId, systemPrompt, userMessage, tier: 'premium' });
+  const model = result.model;
 
   const patches = parsePatches(result.text);
   const slotIds = new Set(manifest.slots.map((s) => s.id));

@@ -4,6 +4,7 @@ import { swipes } from '../../db/schema.mjs';
 import { createApplication } from '../applications/repo.mjs';
 import { getEvaluationByUserAndJob } from '../evaluate/evaluations-repo.mjs';
 import { triggerApplyAnalysis } from '../apply-analysis/trigger.mjs';
+import { triggerChatSeed } from '../chat/seed.mjs';
 
 export async function getSwipeByUserAndJob(userId, jobId) {
   const [row] = await db
@@ -39,6 +40,13 @@ export async function getSwipeByUserAndJob(userId, jobId) {
  * every client that can produce a swipe (this app, the digest's one-click
  * link) gets the analysis triggered the same way.
  *
+ * Also seeds this application's chat (`chat/seed.mjs`, D7.3/D9) with a
+ * zero-cost opening message reusing the evaluation already fetched below —
+ * fire-and-forget like the apply-analysis trigger, and deliberately NOT
+ * generating a tailored CV/cover letter here (that stays a user-initiated
+ * action inside the chat, confirmed by the user over the roadmap's literal
+ * "auto-generate on every like" framing — see D9).
+ *
  * @returns {Promise<object>} the swipe row, plus `application` when one was
  *   just created (right/up only — never present on left/save or on a repeat
  *   call for an existing swipe).
@@ -53,6 +61,7 @@ export async function createSwipe({ userId, jobId, direction, reason }) {
     const evaluation = await getEvaluationByUserAndJob(userId, jobId);
     const { row: application } = await createApplication(userId, { jobId, evaluationId: evaluation?.id ?? null });
     triggerApplyAnalysis(jobId);
+    triggerChatSeed(userId, application.id, jobId);
     return { ...row, application };
   }
 

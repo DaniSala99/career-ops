@@ -58,8 +58,10 @@ export interface Application {
 // until a right/up swipe triggers the classifier (server-side, fire-and-forget
 // — see server/README.md's modules/swipes section), and for a moment after
 // that while the Playwright inspection is still running in the background.
+// 'email' added in D11.4 (server/DECISIONS.md): the only apply path found was
+// a mailto: link or an email address named in the JD itself.
 export interface ApplyAnalysisVerdict {
-  mode: 'auto' | 'assisted' | 'manual';
+  mode: 'auto' | 'assisted' | 'manual' | 'email';
   atsVendor: string | null;
   hasCaptcha: boolean;
   requiresLogin: boolean;
@@ -79,6 +81,10 @@ export interface SessionUser {
 
 // Mirrors server/src/modules/settings — the pipeline/digest prefs slice of
 // `users` (not account identity, which stays on better-auth's own surface).
+// llmProvider added D11.2/D13 (server/DECISIONS.md) — which LLM this user's
+// evaluate/tailor/chat calls actually use.
+export type LlmProvider = 'anthropic_hosted' | 'anthropic' | 'gemini' | 'openai_compatible';
+
 export interface UserSettings {
   id: string;
   email: string;
@@ -87,6 +93,7 @@ export interface UserSettings {
   spendTier: 'economy' | 'standard' | 'premium';
   digestHour: number;
   digestEnabled: boolean;
+  llmProvider: LlmProvider;
 }
 
 // Mirrors server/src/modules/search-profiles/validation.mjs.

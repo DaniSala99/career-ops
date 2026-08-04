@@ -20,6 +20,9 @@ import { ApplicationNotFoundError, InsufficientJdError } from './errors.mjs';
 import { listDocumentsForApplication, getDocument, getCanonicalDocument, CanonicalDocumentNotFoundError } from './documents-repo.mjs';
 import { readStoredFile, readDirectoryFile } from '../../lib/file-storage.mjs';
 import { detectFamily } from '../../../../lib/latex-content.mjs';
+import { generateApplyEmailForApplication, NotAnEmailApplicationError, FabricationGuardrailError as EmailFabricationGuardrailError } from './run-apply-email.mjs';
+import { LlmCredentialsMissingError, LlmModelNotConfiguredError } from '../llm/resolve.mjs';
+import { CvNotFoundError } from '../evaluate/documents-repo.mjs';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -60,7 +63,7 @@ export default async function tailorRoutes(app) {
   app.addHook('preHandler', requireAuth);
 
   app.setErrorHandler((err, request, reply) => {
-    if (err instanceof ApplicationNotFoundError || err instanceof CanonicalDocumentNotFoundError) {
+    if (err instanceof ApplicationNotFoundError || err instanceof CanonicalDocumentNotFoundError || err instanceof CvNotFoundError) {
       reply.code(404);
       return reply.send({ error: err.message });
     }
@@ -74,9 +77,18 @@ export default async function tailorRoutes(app) {
       || err instanceof CandidateConstantPatchError
       || err instanceof CvFabricationGuardrailError
       || err instanceof CoverLetterFabricationGuardrailError
+      || err instanceof EmailFabricationGuardrailError
     ) {
       reply.code(422);
       return reply.send({ error: err.message, ...(err.violations ? { violations: err.violations } : {}) });
+    }
+    if (err instanceof LlmCredentialsMissingError || err instanceof LlmModelNotConfiguredError) {
+      reply.code(422);
+      return reply.send({ error: err.message });
+    }
+    if (err instanceof NotAnEmailApplicationError) {
+      reply.code(409);
+      return reply.send({ error: err.message });
     }
     app.log.error({ err }, 'tailor request failed');
     reply.code(500);
@@ -215,5 +227,19 @@ export default async function tailorRoutes(app) {
     reply.header('content-type', filename.endsWith('.pdf') ? 'application/pdf' : 'application/x-tex');
     reply.header('content-disposition', `attachment; filename="${filename}"`);
     return reply.send(buffer);
+  });
+
+  // Application-email draft (D7.4, server/DECISIONS.md) — only valid for an
+  // application whose Fase 5 verdict is 'email' (apply-analysis found a
+  // mailto:/JD-address signal, no online form). No PDF route: an email
+  // draft is meant to be copy-pasted into an email client, matching
+  // modes/email.md's own "paste into an email client" framing, not
+  // downloaded.
+  app.post('/:applicationId/apply-email', async (request, reply) => {
+    if (!UUID_RE.test(request.params.applicationId)) {
+      reply.code(400);
+      return { error: 'applicationId must be a UUID' };
+    }
+    return generateApplyEmailForApplication(request.userId, request.params.applicationId);
   });
 }

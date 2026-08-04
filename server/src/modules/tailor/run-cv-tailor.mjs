@@ -3,10 +3,9 @@ import { mkdtemp, readFile, writeFile, rm } from 'fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { config } from '../../config.mjs';
 import { getApplication } from '../applications/repo.mjs';
 import { getJobById } from '../scan/jobs-repo.mjs';
-import { callModel } from '../evaluate/llm-client.mjs';
+import { callModel } from '../llm/call-model.mjs';
 import { estimateCostUsd } from '../evaluate/pricing.mjs';
 import { extractJdSkills, classifySkillGaps } from '../../../../jd-skill-gap.mjs';
 import { detectFamily, extractSlots, applyPatches, UNSUPPORTED_HINT } from '../../../../lib/latex-content.mjs';
@@ -137,8 +136,8 @@ export async function tailorCvForApplication(userId, applicationId) {
   const skillGaps = classifySkillGaps(jdSkills, canonical.content);
 
   const { systemPrompt, userMessage } = buildCvPatchPrompt({ slots, jdText, company: job.company, role: job.title });
-  const model = config.llm.premiumModel;
-  const result = await callModel({ model, systemPrompt, userMessage, tier: 'premium' });
+  const result = await callModel({ userId, systemPrompt, userMessage, tier: 'premium' });
+  const model = result.model;
   let totalCostUsd = estimateCostUsd(model, result.usage) ?? 0;
 
   let patches = parsePatches(result.text);
@@ -161,8 +160,8 @@ export async function tailorCvForApplication(userId, applicationId) {
     const violatingIds = new Set(overBudget.map((r) => r.id));
     const retrySlots = overBudget.map((r) => slotById.get(r.id));
     const retryPrompt = buildCvPatchRetryPrompt({ slots: retrySlots, jdText, company: job.company, role: job.title, violations: overBudget });
-    const retryResult = await callModel({ model, systemPrompt: retryPrompt.systemPrompt, userMessage: retryPrompt.userMessage, tier: 'premium' });
-    totalCostUsd += estimateCostUsd(model, retryResult.usage) ?? 0;
+    const retryResult = await callModel({ userId, systemPrompt: retryPrompt.systemPrompt, userMessage: retryPrompt.userMessage, tier: 'premium' });
+    totalCostUsd += estimateCostUsd(retryResult.model, retryResult.usage) ?? 0;
 
     const retryPatches = parsePatches(retryResult.text);
     const unauthorized = retryPatches.filter((p) => !violatingIds.has(p.id));

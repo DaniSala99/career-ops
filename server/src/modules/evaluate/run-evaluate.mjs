@@ -3,7 +3,7 @@ import { getJobById } from '../scan/jobs-repo.mjs';
 import { getCanonicalCv } from './documents-repo.mjs';
 import { upsertEvaluation } from './evaluations-repo.mjs';
 import { buildSystemPrompt } from './prompt.mjs';
-import { callModel } from './llm-client.mjs';
+import { callModel } from '../llm/call-model.mjs';
 import { parseScoreSummary } from './parse-summary.mjs';
 import { estimateCostUsd } from './pricing.mjs';
 
@@ -50,36 +50,34 @@ export async function evaluateJobForUser(userId, jobId, { jdText } = {}) {
   const systemPrompt = buildSystemPrompt(cv.content);
   const userMessage = `JOB DESCRIPTION TO EVALUATE:\n\n${effectiveJdText}`;
 
-  const economyModel = config.llm.economyModel;
   const economyResult = await callModel({
-    model: economyModel,
+    userId,
     systemPrompt,
     userMessage,
     tier: 'economy',
   });
   const economySummary = parseScoreSummary(economyResult.text);
-  const economyCost = estimateCostUsd(economyModel, economyResult.usage);
+  const economyCost = estimateCostUsd(economyResult.model, economyResult.usage);
 
   let finalText = economyResult.text;
   let finalSummary = economySummary;
-  let finalModel = economyModel;
+  let finalModel = economyResult.model;
   let finalTier = 'economy';
   let totalCost = economyCost;
 
   if (economySummary.score >= config.llm.premiumScoreThreshold) {
-    const premiumModel = config.llm.premiumModel;
     const premiumResult = await callModel({
-      model: premiumModel,
+      userId,
       systemPrompt,
       userMessage,
       tier: 'premium',
     });
     const premiumSummary = parseScoreSummary(premiumResult.text);
-    const premiumCost = estimateCostUsd(premiumModel, premiumResult.usage);
+    const premiumCost = estimateCostUsd(premiumResult.model, premiumResult.usage);
 
     finalText = premiumResult.text;
     finalSummary = premiumSummary;
-    finalModel = premiumModel;
+    finalModel = premiumResult.model;
     finalTier = 'premium';
     totalCost = economyCost === null || premiumCost === null ? null : economyCost + premiumCost;
   }

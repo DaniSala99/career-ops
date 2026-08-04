@@ -1,422 +1,392 @@
-# Roadmap — Da career-ops a "Job Swipe": app + servizio mail
+# Roadmap — career-ops "job swipe": stato attuale, decisioni, dubbi aperti, prossimi passi
 
-> Obiettivo: trasformare career-ops (CLI local-first, human-in-the-loop) in un servizio che ogni giorno
-> cerca le migliori offerte secondo i criteri dell'utente, analizza il processo di application
-> (auto-applicabile vs. controllo umano), adatta CV e cover letter alla job description,
-> traccia tutte le application — con una UX di scoperta simile allo swipe di Tinder.
+> Questo è l'unico file di roadmap di questo fork (sostituisce il precedente piano originale
+> fase-per-fase, tenuto fino ad ora come documento separato — vedi la git history di
+> `ROADMAP-APP.md` prima di questo merge per il ragionamento fase-per-fase completo, i rischi e la
+> definizione di MVP originali, se serve consultarli parola per parola). Questo documento è
+> l'**audit aggiornato**: cosa è stato verificato davvero (non presunto), ogni scelta presa nel
+> farlo, ogni dubbio/rischio/cosa-da-testare-in-locale ancora aperta, e un piano dei prossimi passi
+> che tiene conto di tutto questo. Scritto dopo aver completato Fase 1, Fase 2, Fase 3+3b, Fase 8 e
+> una prima fetta di Fase 4 — vedi commit/sessioni precedenti.
+> **Aggiornato dopo una sessione successiva** che ha completato Fase 4 (kanban, feedback loop,
+> Analytics, Settings), chiuso tutte e tre le rifiniture backend aperte (fallback Playwright
+> liveness, throttling per dominio, route impostazioni reattiva) e avviato il backend di Fase 5
+> (classificatore auto/assistito/manuale) — vedi §1/§3/§4 sotto per il dettaglio.
+> **Aggiornato di nuovo nella stessa giornata:** una continuazione ha collegato Fase 5 al flusso
+> swipe (innesco automatico + badge nel tracker) e avviato Fase 6 (tailoring CV in markdown, con
+> guardrail anti-fabbricazione automatico) — vedi §1/§3/§4 sotto.
+> **Aggiornato in una sessione successiva:** completato il render LaTeX/HTML/PDF di Fase 6
+> (`run-render.mjs`, decisione D6/D7 presa esplicitamente con l'utente prima di scrivere codice —
+> vedi `server/DECISIONS.md`), con verifica end-to-end in due metà (meccanica pura con dati
+> sintetici, incluso un vero PDF renderizzato da Chromium; HTTP reale fino allo stesso confine
+> Anthropic di sempre) e i due pulsanti di render nel Tracker verificati con Playwright reale.
+> **Capovolto nella stessa sessione, subito dopo:** l'utente ha chiarito esplicitamente e in modo
+> non negoziabile che il sistema non deve MAI generare un CV o una cover letter da zero — tutto il
+> lavoro appena descritto (D6, `run-tailor.mjs`/`run-render.mjs`, più un wizard cover-letter mai
+> committato) è stato rimosso nella stessa sessione. Fase 6 è stata ricostruita da capo come
+> "upload + tailoring in place" (D8): l'utente carica il proprio CV/cover-letter `.tex` già scritto,
+> il sistema patcha solo la prosa estratta per ogni application, riusando la stessa meccanica già
+> validata dalla CLI (`modes/latex-tex.md`/`modes/cover-letter-tex.md`) — vedi §1/§3/§4 sotto per
+> il dettaglio completo di questa ricostruzione.
+> **Aggiornato di nuovo, stessa giornata:** avviata Fase 7 (one-click apply) con uno scope
+> deliberatamente ridotto deciso esplicitamente con l'utente prima di scrivere codice — solo
+> compilazione del modulo reale + anteprima screenshot, **mai invio automatico** (D9 in
+> `server/DECISIONS.md`), perché questa fase tocca siti di terze parti reali, una superficie di
+> rischio diversa da tutto il resto. Verificato dal vivo contro una vera offerta Anthropic su
+> Greenhouse — vedi §1/§3/§4 sotto.
 >
-> Questo documento è la roadmap originale. Ogni fase spiega cosa fare, perché, cosa si riusa dal
-> progetto esistente e quali sono i punti critici.
+> **Aggiornato in una sessione successiva:** chiuso uno dei gap espliciti lasciati aperti da Fase 6
+> (D8) — `tailorCvForApplication` non fallisce più con `422` alla prima patch CV fuori dal budget
+> di ±5 caratteri; riprova solo gli slot in violazione (fino a due volte) e, se ancora fuori budget
+> dopo i retry, scarta solo quello slot invece di bloccare l'intera tailoring (`droppedSlots` nella
+> risposta, mai un fallimento silenzioso). Verificato end-to-end contro Postgres reale con l'SDK
+> Anthropic monkey-patchato per controllare il contenuto delle risposte del modello (tre scenari,
+> tutti passati) — vedi `server/README.md`'s `modules/tailor` per il dettaglio completo.
 >
-> **Stato attuale:** la Fase 1 (sezione 1 + primi due moduli) è avviata in [server/](server/) —
-> vedi [server/DECISIONS.md](server/DECISIONS.md) per le decisioni prese e
-> [server/README.md](server/README.md) per cosa è già testato end-to-end (backend Fastify,
-> schema Postgres multi-utente, scan e liveness reali contro dati veri) e cosa manca ancora.
-
----
-
-## 0. Il punto di partenza: cosa hai già in mano
-
-Career-ops non è un prototipo: gran parte del "motore" del futuro servizio esiste già come script Node.js.
-La conversione è soprattutto un lavoro di **ri-orchestrazione**, non di riscrittura.
-
-| Capacità richiesta dall'app | Asset esistente | Stato |
-|---|---|---|
-| Ricerca offerte sui portali | `scan.mjs` + `providers/` (Greenhouse, Ashby, Lever, BambooHR, Teamtailor, Workday, Breezy, RSS) — zero token LLM | ✅ Pronto, va solo schedulato |
-| Ricerca keyword-first su tutto l'ATS | `scan-ats-full.mjs` | ✅ Pronto |
-| Verifica che l'offerta sia ancora attiva | `check-liveness.mjs`, `liveness-core.mjs`, `liveness-api.mjs` | ✅ Pronto |
-| Deduplica e storico scansioni | `data/scan-history.tsv`, `fingerprint-core.mjs`, `detect-reposts.mjs` | ✅ Pronto |
-| Valutazione/scoring dell'offerta | `modes/oferta.md` + `modes/_shared.md` (blocchi A–G, score 1.0–5.0) + evaluator standalone (`gemini-eval.mjs`, `openai-eval.mjs`, `ollama-eval.mjs`) | ✅ Pronto — gli evaluator standalone sono la base perfetta per un backend, perché non richiedono una CLI interattiva |
-| Skill-gap JD vs CV senza LLM | `jd-skill-gap.mjs` | ✅ Pronto |
-| CV tailorizzato in LaTeX | `generate-latex.mjs`, `build-cv-latex.mjs`, `extract-latex-content.mjs`, modalità `latex-tex` | ✅ Pronto (il tuo percorso attuale) |
-| CV in HTML → PDF | `templates/cv-template.html`, `generate-pdf.mjs` (Playwright), `build-cv-html.mjs` | ✅ Pronto |
-| Cover letter | `generate-cover-letter.mjs` | ✅ Pronto |
-| Tracking application | `data/applications.md` + `set-status.mjs`, `merge-tracker.mjs`, `dedup-tracker.mjs`, `verify-pipeline.mjs` | ✅ Pronto (ma su file, vedi Fase 1) |
-| Follow-up e cadenze | `followup-cadence.mjs`, `followup-seed.mjs`, `data/follow-ups.md` | ✅ Pronto |
-| Classificazione risposte via email | `reply-watch.mjs`, `paste-reply.mjs`, `invite-match.mjs` | ✅ Base solida per la parte "mail in ingresso" |
-| Statistiche e pattern | `stats.mjs`, `analyze-patterns.mjs`, `funnel-velocity.mjs`, `salary-gap.mjs`, `upskill.mjs` | ✅ Diventeranno la sezione "analytics" dell'app |
-| Compilazione form di application | modalità `apply` (guidata dall'AI con Playwright) | ⚠️ Esiste come modalità interattiva, va trasformata in servizio (Fasi 5–7) |
-
-**Cosa invece NON esiste e va costruito da zero:**
-
-1. Un **backend con API** (oggi tutto gira come script invocati a mano o da una CLI AI)
-2. Un **database multi-utente** (oggi la fonte di verità sono file markdown/TSV)
-3. Uno **scheduler** che gira ogni giorno senza intervento umano
-4. Il **servizio mail** (digest giornaliero in uscita)
-5. Il **frontend con swipe** (web/mobile)
-6. Il **classificatore del processo di application** (auto vs. umano) come componente autonomo
-7. L'**ingestione di CV PDF caricati dall'utente**
-8. **Autenticazione, account, gestione criteri per-utente**
-
----
-
-## 1. Decisione architetturale di fondo (da prendere PRIMA di scrivere codice)
-
-### 1.1 File → Database
-
-Career-ops ha una dottrina esplicita (ARCHITECTURE.md, issue #918): *i file sono canonici, i database sono derivati*.
-Per un servizio multi-utente con scheduler questa dottrina **va invertita**: la fonte di verità diventa un database,
-e i file (report markdown, CV LaTeX) diventano artefatti generati.
-
-**Scelta consigliata:** PostgreSQL (o SQLite in fase MVP single-user) con queste entità principali:
-
-```
-users            → account, preferenze, criteri di ricerca, tier di spesa LLM
-search_profiles  → criteri: titoli, keyword, località, remote policy, range salariale,
-                   blacklist aziende, archetipi (l'equivalente di portals.yml + config/profile.yml per-utente)
-jobs             → offerte trovate dallo scanner (dedup con fingerprint, come scan-history.tsv)
-evaluations      → score + report strutturato per (user, job) — l'equivalente di reports/*.md
-swipes           → decisioni dell'utente: like / skip / super-like + timestamp (alimenta il feedback loop)
-applications     → il tracker: stato canonico (Evaluated/Applied/Responded/Interview/Offer/Rejected/...),
-                   riusa la macchina a stati di templates/states.yml
-documents        → CV base dell'utente (markdown canonico + eventuale .tex + PDF caricato),
-                   versioni tailorizzate per application
-apply_analyses   → risultato della classificazione del processo di application (Fase 5)
-email_events     → digest inviati, risposte classificate (reply-watch)
-```
-
-**Punto critico:** il formato canonico interno del CV deve restare **markdown strutturato** (l'attuale `cv.md`).
-Tutto il tailoring del progetto ragiona su markdown; LaTeX, HTML e PDF sono *render*. Il PDF caricato
-dall'utente andrà *convertito verso* questo formato (vedi Fase 6), non usato direttamente.
-
-### 1.2 Dove gira l'AI
-
-Oggi il "cervello" è la CLI AI che legge `modes/*.md`. Nel servizio non c'è una CLI: serve chiamare
-direttamente le **API LLM** dal backend. Fortuna: gli evaluator standalone (`openai-eval.mjs`,
-`gemini-eval.mjs`, `ollama-eval.mjs`) dimostrano già come eseguire lo scoring di `modes/_shared.md`
-senza CLI interattiva. La strada è:
-
-- I prompt restano nei file `modes/*.md` (già scritti, già raffinati) → diventano *prompt template* del backend
-- Il backend li compone con i dati utente e chiama l'API del modello scelto (tier economy/standard/premium,
-  concetto già presente in `config/profile.yml → spend_tier`)
-- **Attenzione ai costi:** con N utenti × M offerte/giorno la valutazione LLM è la voce di costo dominante.
-  Mitigazioni: pre-filtro zero-token (`jd-skill-gap.mjs` + filtri titolo/località dello scanner scartano
-  l'80% delle offerte prima di toccare l'LLM), caching della JD, modelli economici per il primo passaggio
-  e modello premium solo per le offerte che superano una soglia.
-
-### 1.3 Monolite modulare, non microservizi
-
-Per un progetto di questa taglia: **un solo backend Node.js** (il progetto è già tutto ESM `.mjs`)
-con moduli interni (scanner, evaluator, tailor, apply-analyzer, mailer, tracker) + una coda di lavori.
-Microservizi solo se/quando servirà scalare davvero.
-
-**Stack consigliato:**
-
-- **Backend:** Node.js + Fastify (o NestJS se preferisci struttura imposta) — riuso diretto degli `.mjs` esistenti
-- **Coda/scheduler:** BullMQ + Redis (job giornalieri, retry, rate-limiting verso ATS e LLM)
-- **DB:** PostgreSQL + Drizzle/Prisma
-- **Browser automation:** Playwright (già dipendenza del progetto)
-- **Mail out:** Resend / Postmark / SES + template MJML o react-email
-- **Mail in (risposte recruiter):** Gmail API / IMAP + la logica di `reply-watch.mjs`
-- **Frontend:** PWA React (Vite) o app Expo/React Native se vuoi le app store — per lo swipe una PWA mobile-first è più che sufficiente all'inizio
-- **LaTeX nel cloud:** container Docker con `pdflatex`/`tectonic` (tectonic è più leggero e riproducibile) — `generate-latex.mjs` già valida e compila
-
----
-
-## 2. Le fasi
-
-### Fase 1 — Estrarre il motore: backend + database (fondamenta)
-
-**Obiettivo:** il core di career-ops gira come servizio, senza CLI, su un DB.
-
-1. **Creare il backend** (repo nuovo o cartella `server/` nel fork) con Fastify e struttura a moduli:
-   `modules/scan`, `modules/evaluate`, `modules/tailor`, `modules/track`, `modules/mail`, `modules/apply`.
-   — ✅ fatto: [server/](server/), vedi [server/DECISIONS.md](server/DECISIONS.md).
-2. **Schema DB** come da §1.1, con migration. — ✅ fatto: `server/src/db/schema.mjs`, 9 tabelle,
-   migration generate e applicate con successo su Postgres reale.
-3. **Wrappare gli script esistenti come moduli importabili.** Molti script hanno già output JSON
-   (`stats.mjs`, `followup-cadence.mjs`, `jd-skill-gap.mjs`, `doctor.mjs`...): il pattern è separare
-   la logica dalla lettura/scrittura file, così la stessa funzione può leggere dal DB.
-   Ordine consigliato: prima `providers/` + `scan.mjs` (già quasi puri), poi liveness, poi il tracker.
-   — ✅ `providers/` e liveness fatti e testati end-to-end (5288 offerte reali scritte su Postgres
-   in un run di scan; liveness check reale verificata contro un job scansionato — dettagli in
-   [server/README.md](server/README.md)). Tracker ancora da fare.
-4. **Porting del tracker:** la macchina a stati di `templates/states.yml` e le regole di `set-status.mjs`
-   (stati canonici, guardie sui passaggi) diventano vincoli applicativi + constraint DB.
-   I report di valutazione si salvano come JSON strutturato (il `## Machine Summary` YAML dei report
-   attuali è già lo schema giusto) + un render markdown per la visualizzazione. — ⏳ non ancora fatto.
-5. **API REST/tRPC minime:** CRUD criteri di ricerca, lista jobs, dettagli evaluation, stato application.
-   — ⏳ solo `POST /scan` e `POST /liveness/:jobId` esistono finora.
-6. **Autenticazione:** anche se parti single-user, metti subito un layer auth (es. Lucia/Auth.js o Clerk):
-   retrofittarlo dopo è molto più costoso. — ⏳ non ancora fatto, schema già predisposto con `user_id`
-   ovunque (vedi DECISIONS.md D1).
-
-**Output della fase:** `POST /scan` trova offerte e le salva nel DB; `POST /evaluate/:jobId` produce
-uno score; il tracker vive nel DB. Nessuna UI ancora, si testa via API.
-
-**Effort indicativo:** 2–4 settimane. È la fase meno appariscente ma decide la qualità di tutto il resto.
-
----
-
-### Fase 2 — Scheduler: la ricerca giornaliera automatica
-
-**Obiettivo:** ogni giorno, per ogni utente, il sistema cerca-filtra-valuta senza intervento umano.
-
-1. **Job giornaliero per utente** (BullMQ, cron per-utente con orario configurabile, fuso dell'utente):
-
-   ```
-   scan (zero-token, tutti i provider del search_profile)
-     → dedup contro fingerprint storici (fingerprint-core)
-     → filtro titolo/località/blacklist (logica portals.yml, zero-token)
-     → liveness check (zero-token)
-     → pre-score senza LLM (jd-skill-gap: quante skill richieste matchano il CV?)
-     → valutazione LLM SOLO delle sopravvissute (tier economico)
-     → seconda passata col modello premium solo per score ≥ soglia (es. 3.8)
-     → salvataggio in jobs + evaluations, stato "da presentare all'utente"
-   ```
-
-2. **Rate limiting e cortesia:** gli endpoint ATS sono pubblici ma non vanno martellati — coda globale
-   condivisa tra utenti con throttling per dominio, cache condivisa delle JD (la stessa offerta valutata
-   per 50 utenti si scarica una volta sola; la *valutazione* invece è per-utente perché dipende dal CV).
-3. **Budget guard:** tetto di spesa LLM per utente/giorno (dal `spend_tier`); superato il tetto, le offerte
-   restanti finiscono in coda per il giorno dopo con nota nel digest.
-4. **Ranking del giorno:** ordina per score e seleziona le top N (5–10) da mostrare nello swipe e nel digest.
-   Meglio poche e buone: è la filosofia del progetto (soglia 4.0/5) e va preservata anche nell'app.
-
-**Punto critico:** il "criterio specifico inserito dall'utente" è l'equivalente per-utente di
-`portals.yml` + `config/profile.yml` + `modes/_profile.md`. Nel form di onboarding dell'app dovrai
-raccogliere: titoli target e affini (il progetto ha la modalità `titles` per suggerirli dal CV!),
-località/remote policy, range salariale, dimensione azienda, blacklist, deal-breaker.
-
-**Effort:** 1–2 settimane sopra la Fase 1.
-
----
-
-### Fase 3 — Il servizio mail (digest giornaliero)
-
-**Obiettivo:** ogni mattina l'utente riceve una mail con le migliori offerte del giorno.
-
-1. **Template digest** (MJML/react-email): per ogni offerta → azienda, ruolo, località, score con
-   motivazione in una riga, badge "legittimità" (il Blocco G anti-scam esiste già nei report!),
-   badge "auto-applicabile / serve revisione" (dalla Fase 5), e **deep-link diretti**:
-   - "👀 Apri nell'app" → scheda swipe
-   - "❤️ Mi interessa" / "✖️ Scarta" → azioni one-click via link firmato (token monouso), così l'utente
-     può fare triage anche solo dalla mail senza aprire l'app
-2. **Contenuti secondari del digest:** follow-up in scadenza oggi (`followup-cadence`), risposte
-   ricevute e classificate (reply-watch), variazioni di stato.
-3. **Infrastruttura:** dominio dedicato con SPF/DKIM/DMARC configurati da subito (la deliverability
-   si costruisce, non si ripara), gestione bounce/unsubscribe (obbligatoria per legge), preferenze
-   frequenza (giornaliera/settimanale/solo-se-score≥X).
-4. **Mail in ingresso (fase 3b, opzionale ma preziosa):** collegando Gmail via OAuth, la logica di
-   `reply-watch.mjs` + `invite-match.mjs` classifica automaticamente le risposte dei recruiter e
-   propone l'aggiornamento di stato nel tracker. In assenza di Gmail resta il percorso manuale
-   (`paste-reply`): incolli la mail nell'app.
-
-**Effort:** 1 settimana per il digest in uscita; 1–2 settimane per l'ingestione risposte.
-
----
-
-### Fase 4 — Frontend: lo swipe alla Tinder
-
-**Obiettivo:** la scoperta delle offerte è uno stack di card da swipare.
-
-1. **La card** (fronte): logo/azienda, ruolo, località/remote, range salariale se noto, **score grande
-   e leggibile** con i 2–3 motivi principali ("match forte su X", "gap su Y", "salario sotto target").
-   Tap per girarla → JD riassunta, blocchi della valutazione, verdetto legittimità, skill match/gap.
-2. **I gesti:**
-   - **Swipe sinistra = Scarta** → stato `Discarded`, e il motivo (chiesto ogni tanto, non sempre:
-     "troppo junior? azienda? località?") alimenta il feedback loop
-   - **Swipe destra = Mi interessa** → entra nella coda di preparazione: parte il tailoring
-     CV/cover (Fase 6) e l'analisi del processo di application (Fase 5)
-   - **Swipe su = Super-interesse** → priorità massima, tailoring col modello premium, notifica
-     quando il pacchetto è pronto
-   - **Tap su "salva"** → limbo "ci penso", riproposta dopo N giorni con liveness ri-verificata
-3. **Il feedback loop (l'arma segreta):** ogni swipe è un segnale. Dopo K scarti con motivo simile,
-   il sistema propone di aggiornare i criteri ("Hai scartato 5 offerte on-site: escludo on-site?").
-   È la versione app della regola già scritta in AGENTS.md: *"After every evaluation, learn."*
-   Tecnicamente: gli swipe aggiustano pesi di ranking per-utente (semplice: boost/penalty per
-   feature; evoluto: un piccolo modello di preferenza) — **senza** toccare lo scoring assoluto,
-   che deve restare onesto.
-4. **Le altre schermate:** Pipeline/Tracker (kanban per stato: Applied → Responded → Interview → Offer),
-   dettaglio application (report completo, documenti generati, storia follow-up), Analytics
-   (`stats.mjs`, `analyze-patterns.mjs`, `funnel-velocity.mjs` hanno già tutto il calcolo),
-   Impostazioni (criteri, CV, tier di spesa, orario digest).
-5. **Tecnologia swipe:** PWA React + framer-motion (o react-tinder-card) è sufficiente e installabile
-   su home screen; passa a Expo/React Native solo se vuoi push notification native e app store.
-
-**Effort:** 2–3 settimane per swipe + tracker; +1–2 per analytics e rifiniture.
-
----
-
-### Fase 5 — Analisi del processo di application (auto vs. umano)
-
-**Obiettivo:** per ogni offerta che riceve un like, il sistema risponde a: *"posso applicare io con
-un click, o serve l'umano?"* Questa è la parte più originale e va costruita bene.
-
-1. **Classificatore a due livelli:**
-   - **Livello 1 — euristica per vendor ATS (zero-costo, immediata):** l'URL rivela già molto.
-     `boards.greenhouse.io` e `jobs.ashbyhq.com` → form standard prevedibili, quasi sempre
-     auto-compilabili. `jobs.lever.co` → semplice. `myworkdayjobs.com` → multi-step con account
-     obbligatorio, quasi mai full-auto. LinkedIn Easy Apply → richiede login (vedi rischi §3).
-     Portali proprietari → ispezione necessaria.
-   - **Livello 2 — ispezione Playwright del form (per i casi non ovvi):** un worker headless apre
-     la pagina di application e produce un **inventario del form**: campi richiesti, tipo di ognuno
-     (testo, upload, select, textarea libera), presenza di login wall, CAPTCHA, step multipli,
-     domande custom ("Why do you want to work here?" richiede generazione + revisione umana;
-     "Years of experience with Python" è auto-compilabile).
-2. **Output della classificazione** (salvato in `apply_analyses`), tre classi:
-   - 🟢 **AUTO** — form standard, tutti i campi mappabili da profilo+CV, niente CAPTCHA/login:
-     il sistema può preparare TUTTO e la submission è un click di conferma dell'utente
-   - 🟡 **ASSISTITO** — form compilabile ma con domande aperte o step ambigui: il sistema
-     precompila e genera bozze delle risposte, l'utente rivede campo per campo e poi conferma
-   - 🔴 **MANUALE** — login wall, CAPTCHA, ATS ostile, assessment integrato: il sistema consegna
-     il "kit" (CV PDF, cover, risposte suggerite in un pannello copia-incolla) e l'utente applica a mano
-3. **Riuso:** la modalità `apply` e `application-answers.mjs` contengono già la logica di generazione
-   risposte; `browser-extract.mjs` e la regola "Offer Verification via Playwright" mostrano il pattern
-   di navigazione affidabile.
-4. **Manutenzione:** i form ATS cambiano; serve una suite di test contro form reali noti e un
-   meccanismo di fallback (se la mappatura fallisce → degrada da AUTO ad ASSISTITO, mai errore silenzioso).
-
-**Effort:** 2–3 settimane per euristica + inventario form; la mappatura auto-fill robusta è lavoro
-continuo (è il cuore di prodotti interi tipo Simplify — non sottovalutarla).
-
----
-
-### Fase 6 — Tailoring documenti: LaTeX, HTML, PDF caricato
-
-**Obiettivo:** per ogni offerta "liked", CV e cover letter adattati alla JD, nel formato scelto dall'utente.
-
-**Architettura chiave — un canonico, tre render:**
-
-```
-                          ┌─► render LaTeX (.tex → pdflatex/tectonic → PDF)   [il tuo percorso attuale]
-cv canonico (markdown) ───┼─► render HTML (template → Playwright → PDF)       [già nel progetto]
-        ▲                 └─► (nessun render: si allega il PDF caricato — vedi sotto)
-        │
-   ingestione PDF utente (parsing una tantum)
-```
-
-1. **Percorso LaTeX (esistente, il tuo focus attuale):** la modalità `latex-tex` tailorizza in place
-   un `.tex` mantenuto a mano; `generate-latex.mjs` valida e compila. Nel servizio: l'utente carica
-   il suo `.tex` (o usa `templates/cv-template.tex`), il tailoring LLM modifica solo contenuto
-   (mai preambolo/struttura — regola già presente), compilazione in container, PDF in output.
-   Serve un **diff visivo** prima/dopo nell'app: l'utente deve vedere cosa è stato cambiato.
-2. **Percorso HTML (esistente):** `build-cv-html.mjs` + `generate-pdf.mjs`. È il default per chi
-   non ha un `.tex` suo. Vale la stessa regola del diff.
-3. **Percorso PDF caricato (nuovo):** qui serve chiarezza concettuale — **un PDF non si tailorizza**.
-   Due opzioni oneste da offrire all'utente:
-   - **(a) "Usa il mio PDF così com'è":** niente tailoring del CV, si allega tale e quale;
-     il tailoring si concentra sulla cover letter e sulle risposte del form. Semplice, zero rischi.
-   - **(b) "Importa il mio PDF":** parsing una tantum (estrazione testo+struttura, con LLM per
-     ricostruire le sezioni) → diventa il CV canonico markdown → da lì in poi si usano i render
-     HTML o LaTeX. L'utente **rivede e conferma** l'import (il parsing PDF sbaglia; mai far
-     circolare un CV con dati corrotti dal parsing).
-4. **Regola non negoziabile da preservare (dal progetto):** *"Keywords get reformulated, never
-   fabricated."* Il tailoring riordina, riformula, enfatizza — **non inventa mai** esperienze o skill.
-   `jd-skill-gap.mjs` esiste esattamente per questo: classifica le skill richieste in
-   esistenti / supportate dal CV / gap, e i gap NON vengono aggiunti al CV. Nel servizio questa regola
-   diventa un vincolo di prodotto (e un test automatico sul diff: nessuna skill nel CV tailorizzato
-   che non sia nel canonico).
-5. **Cover letter:** `generate-cover-letter.mjs` con i quattro angle prompt (why/problems/approach/tone)
-   già definiti; nell'app diventano un mini-form opzionale prima della generazione, con default sensati.
-6. **Storage versioni:** ogni application conserva i documenti esattamente come inviati
-   (ne avrai bisogno al colloquio: "quale versione del CV ha in mano il recruiter?").
-
-**Effort:** 1 settimana per orchestrare i percorsi esistenti nel backend; 1–2 settimane per
-l'ingestione PDF fatta bene (parsing + review UI).
-
----
-
-### Fase 7 — One-click apply (con gate umano)
-
-**Obiettivo:** per le offerte classificate 🟢 AUTO, l'application parte con un solo click di conferma.
-
-1. **Il flusso:**
-
-   ```
-   like → tailoring documenti (F6) → analisi form (F5) → precompilazione Playwright
-     → SCREENSHOT/anteprima di ogni campo compilato mostrata all'utente nell'app
-     → l'utente preme "Conferma e invia"  ← IL click
-     → il worker esegue la submission → conferma salvata (screenshot della thank-you page)
-     → tracker: Applied + followup-seed pianifica il primo follow-up
-   ```
-
-2. **Il gate umano è un requisito, non un limite.** Anche in modalità "one-click", il click è
-   dell'utente e l'anteprima è completa. Motivi: (a) è la filosofia del progetto e la ragione per cui
-   funziona — qualità, non spam; (b) molti ATS vietano esplicitamente la submission automatizzata
-   nei ToS, e un flusso "l'utente rivede e conferma" è difendibile, un bot che spara application no;
-   (c) un errore in un'application è irreversibile e pubblico verso il datore di lavoro.
-3. **Livello "batch confirm" (compromesso spinto):** l'utente può confermare in blocco 5 application
-   🟢 già riviste dalla stessa schermata — l'esperienza è "quasi automatica" ma ogni submission
-   ha avuto occhi umani sopra.
-4. **Cosa NON automatizzare mai:** creazione account sugli ATS, CAPTCHA (oltre che vietato, è il
-   segnale esplicito che il sito non vuole bot), assessment/test integrati, LinkedIn Easy Apply
-   con credenziali dell'utente gestite dal server (rischio ban dell'account dell'utente).
-5. **Affidabilità:** ogni submission è un job in coda con retry SOLO prima del submit (mai retry
-   dopo un submit ambiguo → rischio doppia application; in caso di esito incerto → stato "verifica
-   manuale" con screenshot).
-
-**Effort:** 2–4 settimane per i vendor principali (Greenhouse/Lever/Ashby), poi manutenzione continua.
-
----
-
-### Fase 8 — Tracking, follow-up, ciclo di vita completo
-
-**Obiettivo:** l'app chiude il cerchio: da "applicato" a "offerta" con il sistema che ti tiene in riga.
-
-1. **Kanban del tracker** con gli stati canonici esistenti; transizioni validate (regole di `set-status.mjs`).
-2. **Follow-up automatici suggeriti:** `followup-cadence.mjs` calcola quando; l'app notifica
-   (push/mail) e propone una bozza di follow-up email — **bozza**, l'invio è dell'utente
-   (o one-click con gate, coerente con la Fase 7).
-3. **Risposte in ingresso** (da Fase 3b): classificate e agganciate all'application giusta
-   (`invite-match.mjs` gestisce già i casi ambigui con ranking dei candidati).
-4. **Chiusura del loop di apprendimento:** rejection e interview alimentano `analyze-patterns.mjs` →
-   la sezione analytics mostra "dove funzioni e dove no" e suggerisce aggiustamenti ai criteri.
-5. **Interview prep nell'app** (bonus): le modalità `interview/plan`, `interview/practice`,
-   `interview/debrief` e la story bank sono già scritte — esporle nell'app quando un'application
-   passa a `Interview` è valore quasi gratis.
-
-**Effort:** 1–2 settimane (il calcolo esiste già tutto, è quasi solo UI).
-
----
-
-### Fase 9 — Produzione: hardening, costi, deploy
-
-1. **Deploy:** un VPS (Hetzner/Fly.io/Railway) basta a lungo: backend + Postgres + Redis + worker
-   Playwright (container separato, è il componente più pesante) + container LaTeX.
-2. **Sicurezza e privacy:** i dati trattati sono sensibilissimi (CV, storia lavorativa, aspettative
-   salariali, email). Cifratura at rest, niente credenziali di terze parti salvate in chiaro,
-   OAuth solo con scope minimi, cancellazione account completa. Se apri ad altri utenti in EU:
-   GDPR (export dati, consenso, DPA con i provider LLM — verifica le data-retention policy delle API).
-3. **Osservabilità:** ogni job schedulato logga esito e costo LLM; dashboard interna
-   costi/utente/giorno; alert se un provider ATS inizia a fallire (cambiano spesso).
-4. **Test:** il progetto ha `test-all.mjs` con 500+ check — la stessa cultura va portata nel backend,
-   in particolare: golden test dello scoring (`eval-golden.mjs` esiste già!), test dei parser dei form
-  ATS contro fixture salvate, test del vincolo "nessuna skill fabbricata" sul tailoring.
-
----
-
-## 3. Rischi e punti d'attenzione (leggili prima di iniziare)
-
-| Rischio | Impatto | Mitigazione |
-|---|---|---|
-| **ToS degli ATS / anti-bot** | Ban IP, application scartate, rischio legale | Gate umano sempre (F7), rate limiting, niente CAPTCHA-solving, niente login automation su account terzi |
-| **Costi LLM fuori controllo** | Il servizio diventa insostenibile | Pipeline a imbuto zero-token→economy→premium (F2), budget cap per utente, cache JD condivisa |
-| **Qualità → spam** | Se abbassi la soglia per "far vedere più card", diventi l'ennesimo spara-CV e i risultati crollano | Mantieni la soglia 4.0, poche card al giorno, il super-like come leva di focus |
-| **Fabbricazione nel tailoring** | CV con skill inventate = danno reale all'utente | Vincolo di prodotto + test automatico sul diff (F6.4) |
-| **Fragilità dei form ATS** | L'auto-apply si rompe in silenzio | Degradazione AUTO→ASSISTITO, screenshot di verifica, fixture test |
-| **Deliverability email** | Il digest finisce in spam | Dominio dedicato, SPF/DKIM/DMARC dal giorno 1, double opt-in |
-| **Parsing PDF impreciso** | CV canonico corrotto | Review obbligatoria dell'import (F6.3b) |
-| **Scope creep** | Non arrivi mai all'MVP | Vedi §4: l'auto-apply è la fase 7, non la 1 |
-
----
-
-## 4. Ordine consigliato e MVP
-
-**MVP (6–8 settimane realistiche di lavoro focalizzato):** Fasi 1 → 2 → 3 (solo digest out) → 4 (solo swipe + tracker).
-
-> Con l'MVP hai già il prodotto riconoscibile: ogni mattina una mail con le 5 migliori offerte,
-> apri l'app, swipi, e per ogni like ottieni CV+cover tailorizzati (riusando i renderer esistenti
-> con orchestrazione minima) e il link per applicare a mano. Il tracker si aggiorna.
-
-**V2:** Fase 5 (classificazione auto/assistito/manuale) + Fase 6 completa (ingestione PDF) + Fase 3b (mail in ingresso).
-
-**V3:** Fase 7 (one-click apply sui vendor principali) + Fase 8 completa + analytics.
-
-**Regola d'oro per non perdersi:** ogni fase deve produrre qualcosa che usi TU sulla tua ricerca di
-lavoro reale, subito. Career-ops è nato così (740 offerte reali) ed è il motivo per cui funziona;
-la versione app deve crescere allo stesso modo.
-
----
-
-*Documento generato come pianificazione — nessuna modifica operativa è stata fatta al progetto.*
+> **Aggiornato di nuovo:** chiuso anche il percorso (a) del secondo gap esplicito di Fase 6 —
+> "ingestione CV in PDF" ora supporta caricare un PDF già pronto e allegarlo così com'è a ogni
+> candidatura (`uploadCanonicalCvPdf`), senza tentare alcun tailoring (nessuna chiamata LLM, costo
+> zero). Il percorso (b), più rischioso (parsing di un PDF verso un canonico modificabile), resta
+> deliberatamente non costruito. Verificato end-to-end contro Postgres reale e, dal vivo, contro il
+> server di sviluppo reale — che nel farlo ha rivelato che il processo server in ascolto su
+> `:3000` era partito senza `--watch` (una sessione precedente l'aveva avviato con `node
+> src/app.mjs` diretto), quindi nessuna modifica di questa sessione era effettivamente live finché
+> non è stato riavviato correttamente — vedi `server/README.md`'s `modules/tailor` per il
+> dettaglio completo.
+>
+> **Aggiornato in una sessione successiva:** chiuse due delle lacune esplicite di Fase 5 —
+> rilevamento multi-step (`form-inspector.mjs` cerca segnali di step senza mai cliccare "Next",
+> verificato dal vivo su un form Workday a 7 step e su un posting Greenhouse single-page, nessun
+> falso positivo) ed estensione dell'euristica di Livello 1 (`successfactors` aggiunto a
+> `MANUAL_FORCED_PROVIDERS`, verificato dal vivo con un vero login wall). Ha anche scoperto (e
+> documentato, non aggirato) un blind spot reale: i campi di SmartRecruiters vivono in shadow DOM,
+> invisibili all'ispezione attuale — vedi `server/README.md`'s `modules/apply-analysis` per il
+> dettaglio completo.
+>
+> **Aggiornato di nuovo (2026-07-25) — primo test locale reale dell'utente:** l'utente ha creato
+> una vera API key Anthropic per testare l'app; ha autenticato correttamente (primo superamento del
+> confine `401` in questo progetto) ma l'account non aveva credito. Invece di aggiungere credito,
+> l'utente ha scelto di passare a Gemini (tier gratuito, nessuna installazione — Ollama locale era
+> l'altra opzione sul tavolo, scartata per non dover installare software) — vedi **D10** in
+> `server/DECISIONS.md`. Risultato: `modules/evaluate` (e per estensione `modules/tailor`, stessa
+> interfaccia condivisa) sono stati verificati **end-to-end con una vera chiamata LLM completa per
+> la prima volta in assoluto**, non solo fino al confine della chiamata come ogni verifica
+> precedente. Nel farlo, Docker Desktop è stato avviato, Postgres/Redis sono stati portati su con
+> `npm run infra:up`, e il server locale gira davvero, con un dev user reale — il primo vero "giro
+> di prova" dell'app da parte dell'utente stesso, non solo verifiche automatizzate in sessione.
+>
+> **Aggiornato di nuovo (2026-08-03, continuazione):** una sessione era ripartita per errore dal
+> commit del 22 luglio senza fare `pull` prima, costruendo in parallelo un'intera seconda
+> architettura per Fase 6/7/multi-LLM mai pushata. Scoperto solo al momento del `git push` (rifiutato
+> come non-fast-forward). Su richiesta esplicita dell'utente, quella linea è stata scartata
+> (conservata su un branch locale mai pushato, per sicurezza) e si è tornati esattamente a
+> `origin/app-ready` — l'architettura D8/D9/D10 sopra resta l'unica in vigore. Da lì, un vero test
+> end-to-end con un account nuovo (non il seed di sviluppo) e la vera chiave Gemini dell'utente ha
+> raggiunto, per la prima volta in assoluto, **una compilazione LaTeX riuscita** per CV e cover
+> letter (un motore reale, `tectonic`, è disponibile in questo ambiente — le verifiche precedenti si
+> erano sempre fermate prima). Un incidente operativo reale è stato trovato e corretto nel farlo: le
+> due linee di sviluppo divergenti avevano corrotto il tracking delle migration di drizzle-kit sullo
+> stesso database condiviso, facendo saltare silenziosamente due migration reali (`cv_format` senza
+> i valori `pdf`/`png`) nonostante `db:migrate` riportasse successo — corretto applicando le `ALTER
+> TYPE` mancanti a mano. Un vero bug è stato trovato ispezionando visivamente il PDF della cover
+> letter generata (saluto duplicato, "Dear Hiring Team, Hiring Team,") e corretto nel prompt
+> (`latex-cover-letter-prompt.mjs`) — vedi il dettaglio completo in `server/DECISIONS.md`, sezione
+> "Continuazione (2026-08-03)" dopo D10.
+>
+> **Recuperato in una sessione ancora successiva, da un branch locale mai pushato
+> (`app-ready-session-2026-08-03`):** quella linea — scartata una volta lo stesso giorno (nota
+> sopra) — è stata ritrovata di nuovo mentre si rispondeva a una domanda innocua sull'ultimo commit
+> pushato, e questa volta parzialmente recuperata su richiesta esplicita dell'utente, consapevole
+> dello scarto precedente. Integrati, riscritti per funzionare sopra D8 invece che sopra
+> l'architettura da-zero che quella linea aveva costruito: il multi-LLM bring-your-own-key
+> (D11.2/D13 in `DECISIONS.md`), la chat per-application (D11.3/D12), e il quarto verdetto
+> apply-via-email di Fase 5 (D11.4). **Non recuperati**, perché contraddicevano decisioni già in
+> vigore su questa linea: la generazione di documenti da zero (D8 l'aveva già sostituita), il submit
+> reale di Fase 7 (`modules/apply-execute`, contraddice D9's "mai invio automatico"), e l'ingestione
+> PDF path (b) verso un CV canonico markdown (incompatibile con la pipeline di tailoring D8, solo
+> `.tex`). Dettaglio completo in `server/DECISIONS.md`'s **D14**. Nessuna delle tre funzionalità
+> recuperate è stata riverificata dal vivo in questa forma fusa (solo `tsc -b`/`oxlint`/
+> `node --check` puliti) — da fare in una sessione futura con credenziali reali.
+>
+> **Aggiornalo, non duplicarlo:** i dettagli di verifica end-to-end vivono nei rispettivi
+> `server/README.md` / `swipe-web/README.md` / `server/DECISIONS.md` — qui c'è solo la sintesi
+> con i pointer. Se scopri un dettaglio nuovo, aggiorna il README del modulo e poi rifletti qui
+> solo la riga di sintesi, non il dettaglio completo.
+
+## 1. Stato attuale per fase (verificato, non presunto)
+
+| Fase | Stato | Verificato come | Cosa manca |
+|---|---|---|---|
+| **Fase 1** — backend, DB, auth, scan/liveness/evaluate/search-profiles | ✅ completa | End-to-end contro Postgres reale; scan reale (5292 offerte, throttling per-provider); **fallback Playwright per liveness verificato dal vivo**; evaluate fino al confine Anthropic (`401 invalid x-api-key`, nessuna chiave reale nell'ambiente) | Verifica con una vera `ANTHROPIC_API_KEY` (mai fatta finora — nessuna chiave in questo ambiente) |
+| **Fase 2** — scheduler giornaliero (BullMQ) | ✅ completa | Scheduler registrati, run reale del worker fino ad Anthropic; route "impostazioni" reattiva (`modules/settings`) verificata end-to-end; **throttling per-provider** (`run-scan.mjs`) verificato con uno scan reale | — |
+| **Fase 3 + 3b** — digest mail, swipes, Gmail | ✅ completa | Digest fino al confine Resend reale (`validation_error`); Gmail OAuth fino a un vero URL `accounts.google.com` | Dominio con SPF/DKIM/DMARC (setup account, non codice); consenso OAuth Google reale mai completato (serve un browser umano + Console Google Cloud reale) |
+| **Fase 8** — tracker (`applications`) | ✅ completa, anticipata rispetto al piano originale | CRUD completo verificato end-to-end; entrambi i consumer (digest, Gmail matching) collegati e verificati | Nessuno storico follow-up (`followup-cadence.mjs` non portato); nessun vero feed "variazioni di stato" |
+| **Fase 4** — swipe UI (`swipe-web/`) | ✅ completa lato applicativo | Auth, swipe deck (drag reale via mouse verificato), tap-to-flip, **kanban tracker (drag-and-drop reale verificato)**, **feedback loop (4.3)**, **Analytics**, **Settings** — tutto verificato con Playwright reale contro Postgres reale, inclusi 3 bug reali trovati e corretti nel farlo (vedi `swipe-web/README.md`) | PWA reale, **touch reale su device mai testato**, "save for later" non risorge ancora |
+| **Fase 5** — classificatore auto/assistito/manuale/**via-email** | ✅ backend completo, collegato al flusso swipe, esteso | Euristica per-vendor (Livello 1) + ispezione Playwright del form reale (Livello 2), verificato dal vivo su 3 casi reali distinti (Greenhouse → `assisted`, Lever → `manual` con hCaptcha reale confermato, Workday → `manual` via euristica). **Ora innescato automaticamente da uno swipe destra/su** (fire-and-forget, `modules/apply-analysis/trigger.mjs`) ed esposto nel tracker via LEFT JOIN, verificato dal vivo (swipe → 34ms di risposta → analisi comparsa ~5s dopo). **Rilevamento multi-step** aggiunto e verificato dal vivo (Workday 7-step → `true`, Greenhouse single-page → `false`); **`successfactors`** aggiunto all'euristica di Livello 1, verificato dal vivo (login wall reale). **Quarto verdetto `email` recuperato via merge** (D11.4 in `DECISIONS.md`: mailto: DOM + fallback JD-text, con bozza mail su misura via `modules/tailor/apply-email-prompt.mjs`) — combinato col rilevamento multi-step esistente senza conflitto reale, non riverificato dal vivo in questa forma fusa. 3 bug reali trovati e corretti in totale, più un blind spot reale scoperto e documentato (SmartRecruiters usa shadow DOM, invisibile all'ispezione attuale — degrada comunque correttamente a `manual`, per il motivo sbagliato) | Mappatura campo→profilo (Fase 6/7), euristica di Livello 1 per altri provider noti ma non verificati dal vivo in questa sessione (`csod`/`oraclecloud`/`avature`/`radancy`/`jibeapply`), il blind spot shadow-DOM di SmartRecruiters, verifica dal vivo del verdetto `email` recuperato su un job reale non seminato |
+| **Fase 6** — tailoring documenti | 🟢 rifatta e completa nella nuova forma (D8) **+ chat per-application recuperata via merge** | **Pivot importante nella stessa giornata:** la versione precedente di questa riga (generazione da zero via LLM, D6) è stata rimossa su richiesta esplicita e non negoziabile dell'utente — il sistema non deve mai generare un CV/cover letter da zero. Ricostruita da capo come "upload + tailoring in place" (D8 in `DECISIONS.md`): l'utente carica il proprio `.tex` (CV singolo file, cover letter bundle a 3 file `main.tex`+`info.tex`+`body.tex`), il sistema patcha solo la prosa estratta per ogni application, riusando **esattamente** la meccanica già validata dalla CLI (`modes/latex-tex.md`/`modes/cover-letter-tex.md`, `lib/latex-content.mjs`/`lib/letter-content.mjs`, invariati). Verificato in due metà: upload multipart reale + estrazione slot/manifest + budget di ±5 caratteri + guardrail anti-fabbricazione + `applyPatches`/`applyLetterPatches` tutti verificati con dati reali/sintetici (incluso il guardrail che cattura una fabbricazione iniettata di proposito), fallimento onesto della compilazione (nessun motore LaTeX in questo ambiente); HTTP reale fino allo stesso confine Anthropic (`401`) per entrambi i percorsi; UI (upload in Settings, due pulsanti indipendenti nel Tracker) verificata con Playwright reale, tranne l'interazione di selezione file (limite dello strumento di automazione browser, non del codice). **Vista diff prima/dopo aggiunta nella stessa continuazione:** `GET /cv/canonical`/`GET /cover-letter/canonical` + `DiffModal.tsx` (libreria `diff`/jsdiff, `diffLines`) confrontano canonico vs tailorizzato, verificato con un browser reale. **Chat per-application recuperata via merge** (D11.3/D12 in `DECISIONS.md`): un livello conversazionale aggiuntivo per application (`modules/chat/`), le cui azioni "rigenera CV"/"rigenera cover letter" ora chiamano le stesse funzioni D8 (non più le funzioni da-zero della linea originale) — non riverificato dal vivo in questa forma fusa. | Solo LaTeX (nessun HTML, scelta esplicita), percorso (b) dell'ingestione PDF (parsing verso un canonico modificabile — solo (a), "usa così com'è", è stato fatto; il tentativo di path (b) sul branch recuperato produceva un CV canonico markdown incompatibile con D8, non integrato), retry automatico sul budget CV verificato solo con Anthropic monkey-patchato, chat/BYOK/apply-email non riverificati dal vivo dopo il merge. **Chiuso nella continuazione del 2026-08-03:** con un account nuovo reale, la vera chiave Gemini dell'utente, e un motore LaTeX reale disponibile in questo ambiente (`tectonic`), sia il CV sia la cover letter hanno raggiunto per la prima volta una compilazione riuscita (`compiled: true`), PDF scaricati e ispezionati visivamente. Un vero bug trovato così (non da un test automatico) e corretto: il campo "greeting" duplicava il destinatario ("Dear Hiring Team, Hiring Team,") per una prompt poco chiara — vedi `server/DECISIONS.md`. |
+| **Fase 7** — one-click apply | 🟡 iniziata, scope ridotto (D9) | Deciso esplicitamente con l'utente: solo compilazione + anteprima del modulo reale, **mai invio automatico** — la superficie di rischio (siti di terze parti reali) è qualitativamente diversa da tutto il resto costruito finora. Nuovo `modules/applicant-profile` (dati form-filling mai scritti da un LLM) + `modules/apply` (`field-inspector.mjs` per-campo, `field-mapper.mjs` puro zero-LLM — mai un valore indovinato per select/radio/checkbox, `run-prepare.mjs`). Gate rigido su `apply_analyses.mode === 'auto'`. Verificato dal vivo contro una vera offerta Anthropic su Greenhouse (classificazione forzata ad `auto` per il test): 28 campi reali, 6 compilati correttamente (incl. una risposta standard abbinata a una vera domanda aperta), 22 lasciati vuoti con ragione specifica (mai un menu a tendina toccato, mai il token reCAPTCHA avvicinato), screenshot reale (1280×5449px). UI (Impostazioni + Tracker) verificata con browser reale. **Un `modules/apply-execute` con submit reale, costruito sul branch recuperato, non è stato integrato** — contraddice questa riga's "mai invio automatico" (D9); vedi `DECISIONS.md`'s D14. | Invio (per scelta esplicita, non ancora costruito), testato solo su Greenhouse, nessun retry/correzione assistita per un campo saltato |
+| **Fase 9** — hardening/deploy | ⬜ non iniziata | — | Tutto |
+
+**Deviazione dal piano originale, intenzionale:** Fase 8 (tracker) è stata costruita subito dopo
+Fase 3b invece che dopo Fase 5/6 come suggeriva l'ordine "MVP" del piano originale (vedi git
+history di questo file da prima del merge) — perché senza un'API `applications` sia il contenuto del
+digest (follow-up/risposte) sia il matching delle risposte Gmail restavano bloccati senza dati
+con cui lavorare. Non è un cambio di priorità permanente, solo una dipendenza tecnica emersa
+mentre si costruiva Fase 3b.
+
+## 2. Tutte le decisioni prese finora (D1-D5+)
+
+Dettaglio completo con motivazione in [server/DECISIONS.md](server/DECISIONS.md). Sintesi:
+
+- **D1 — Multi-utente dal giorno 1**: Postgres canonico, non i file (inverte la dottrina upstream
+  per questo fork). Ogni tabella per-utente filtra sempre per `user_id`.
+- **D2 — Fastify**, monolite modulare (non microservizi), BullMQ+Redis, Drizzle ORM.
+- **D3 — `server/` vive nel fork**, fuori da `SYSTEM_PATHS`, import diretti verso gli script root.
+- **D4 — Anthropic come provider LLM**, imbuto economy (Haiku) → premium (Sonnet) sopra soglia 3.8.
+- **D5 — `swipe-web/` separata da `web/`**, stack Vite+React+TS+framer-motion (non Next.js, non
+  Expo ancora). Include la centralizzazione server-side di "swipe destra/su crea un'application"
+  (prima duplicata lato frontend, causava un'inconsistenza tra app e link one-click del digest —
+  risolta).
+- **Tre "decisioni rimandate" del documento originale, tutte ora risolte**: libreria auth
+  (better-auth, confermato), provider email (Resend, confermato), PWA vs Expo (Vite+React,
+  confermato in D5). Resta aperta solo **Hosting** (Fase 9, non ancora affrontata).
+- **D6-D10** — vedi `server/DECISIONS.md` per il dettaglio completo: il bridge markdown→JSON
+  (D6, superseduta), lo storage documenti su disco (D7), Fase 6 rifatta upload+tailor-in-place
+  (D8), Fase 7 solo-anteprima (D9), Gemini come provider alternativo gratuito (D10).
+- **D11-D13, recuperate via merge da un branch locale mai pushato (D14)**: allineamento di
+  visione dell'utente incluso il mandato multi-LLM (D11), chat per-application (D12), multi-LLM
+  bring-your-own-key (D13) — vedi il blockquote in cima a questo documento e `server/DECISIONS.md`
+  per il dettaglio completo, incluso cosa non è stato recuperato (submit reale di Fase 7,
+  generazione da zero, ingestione PDF path (b)) e perché.
+
+## 3. Dubbi aperti, rischi e cose da testare/rivedere in locale (consolidato)
+
+Questa è la lista che altrimenti resta sparsa tra tre README diversi. Riletta a inizio di ogni
+sessione insieme al resto.
+
+### Da testare in locale (richiede credenziali reali o un device reale — non fattibile in questo ambiente)
+
+- [ ] **`ANTHROPIC_API_KEY` reale con credito** — una chiave reale creata dall'utente autentica
+      correttamente (confine `401` superato per la prima volta) ma l'account non aveva credito;
+      resta da verificare con un account con billing attivo. Il **tailoring CV**
+      (`modules/tailor`) resta verificato solo fino al confine della chiamata con Anthropic
+      specificamente (non ancora riprovato con Gemini in questa sessione, solo `modules/evaluate`
+      lo è stato) — vedi `server/README.md`'s `modules/tailor`. Per il tailoring in particolare,
+      una chiamata reale (Anthropic o Gemini) permetterebbe anche di verificare che il guardrail
+      anti-fabbricazione (testato finora solo con input sintetici) si comporti bene su un output
+      LLM vero. **Nel frattempo, `modules/evaluate` È stato verificato end-to-end con una chiamata
+      LLM reale completa** — via Gemini (tier gratuito), non Anthropic — vedi D10 in
+      `server/DECISIONS.md` e il blockquote in cima a questo documento.
+- [ ] **`RESEND_API_KEY` reale** — stesso discorso per il digest.
+- [ ] **Consenso OAuth Google Cloud reale** — richiede una Console Google Cloud vera dell'utente
+      e un browser umano per il redirect; la logica che lo consuma (`matchCandidates`,
+      `classifyReply`, scheduling `gmail-ingest`) è verificata, il fetch reale no.
+- [ ] **Touch reale su un device fisico** (telefono/tablet) per lo swipe deck — solo il drag via
+      mouse è stato verificato con Playwright. Multi-touch e disambiguazione scroll-vs-drag sono
+      una classe di problemi a sé (vedi `swipe-web/README.md`).
+- [ ] **`AUTH_TRUSTED_ORIGINS`** in `server/.env` assume che Vite prenda la porta 5173 — se
+      occupata, Vite ne sceglie un'altra silenziosamente e il login dalla UI fallisce con un
+      errore poco chiaro finché non si aggiorna la variabile.
+- [ ] **`modules/apply-analysis` testato dal vivo solo su Greenhouse/Lever/Workday/SuccessFactors
+      reali** (4 casi diretti in questo ambiente, più SmartRecruiters ispezionato dal vivo per
+      scoprire il suo blind spot shadow-DOM, senza però una modifica di comportamento) — gli altri
+      ~53 provider di `providers/` non sono mai stati ispezionati dal vivo. Il fallback
+      conservativo (Livello 2 per tutto ciò che non è workday/successfactors/linkedin) dovrebbe
+      restare sicuro anche per loro, ma non è stato verificato caso per caso — da fare quando si
+      estende ulteriormente la Fase 5. Candidati noti nel settore per `MANUAL_FORCED_PROVIDERS` ma
+      **non ancora verificati dal vivo**: `csod` (Cornerstone), `oraclecloud` (Oracle Recruiting
+      Cloud), `avature`, `radancy`, `jibeapply`.
+
+### Decisioni da prendere (non bloccanti, ma non ancora prese)
+
+- [ ] **`evaluations.score_breakdown`** (jsonb, "per-block A-G detail") non è mai popolata da
+      nessuna parte della pipeline — è sempre `null`. O si inizia a scrivere un breakdown
+      strutturato per blocco, o la colonna va rimossa come peso morto. Scoperto costruendo la
+      vista di dettaglio di `swipe-web/` (che infatti usa `reportMarkdown`, non questa colonna).
+- [ ] **Fetch diretto a better-auth invece del client SDK** in `swipe-web/` — va bene per
+      email+password (verificato), ma da rivalutare prima di aggiungere il collegamento OAuth
+      Google lato frontend (quel flusso è documentato come "client-driven" via
+      `authClient.linkSocial(...)`, che implica l'SDK vero).
+- [ ] **Nessuno storico follow-up** — `listApplicationsAwaitingFollowup` rispunta la stessa
+      application "in scadenza" finché lo stato non cambia, senza ricordare cosa è già stato
+      suggerito. Un porting più fedele di `followup-cadence.mjs` richiederebbe una tabella nuova.
+- [ ] **Nessun vero feed "variazioni di stato"** nel digest — solo le risposte Gmail classificate.
+      Servirebbe una tabella di audit sulle transizioni di `applications.status` per farlo bene
+      senza rischiare falsi positivi (una nota modificata non è un cambio di stato).
+- [x] ~~`modules/apply-analysis` non è collegato al flusso swipe~~ — fatto in questa continuazione:
+      `swipes/repo.mjs`'s `createSwipe` ora innesca `triggerApplyAnalysis` (fire-and-forget) su ogni
+      swipe destra/su, e `GET /applications` espone il verdetto via LEFT JOIN. Verificato dal vivo.
+- [ ] **`submitButtonLabels` nell'inventario di `form-inspector.mjs` include rumore** (bottoni di
+      banner cookie "Accept"/"Deny", non del form) — utile solo come inventario grezzo per debug,
+      da non trattare come segnale affidabile finché non viene filtrato meglio.
+- [ ] **`extractJdSkills` (riusato da `modules/tailor` e `modules/pipeline/prescore.mjs`) estrae
+      zero skill da JD scritte in prosa continua senza elenchi puntati** — osservato dal vivo su
+      una JD reale (Qonto, 7954 caratteri). Comportamento già noto e accettato altrove
+      (`prescore.mjs` tratta zero skill estratte come "passa comunque"), ma vale la pena tenerlo
+      a mente: più JD sono scritte così, meno utile è la classificazione skill-gap che alimenta
+      sia il pre-score sia il guardrail anti-fabbricazione del tailoring.
+- [x] ~~`modules/tailor` non ha una vista diff prima/dopo~~ — aggiunta nella stessa continuazione
+      che ha rifatto Fase 6 (`GET /cv/canonical`/`GET /cover-letter/canonical` + `DiffModal.tsx`,
+      stale in questo elenco da allora — vedi la riga Fase 6 in §1 e `server/README.md`'s
+      `modules/tailor`, sezione "Vista diff prima/dopo").
+- [x] ~~Fase 6 genera CV/cover letter da zero via LLM~~ — **capovolto esplicitamente
+      dall'utente**, non solo completato diversamente: il sistema ora non genera mai nulla da
+      zero. Rifatto come upload + tailoring in place (D8 in `DECISIONS.md`) riusando
+      `lib/latex-content.mjs`/`lib/letter-content.mjs` (la stessa meccanica di
+      `modes/latex-tex.md`/`modes/cover-letter-tex.md`), non più `build-cv-html.mjs`/
+      `build-cv-latex.mjs`/`generate-cover-letter.mjs`. **Resta aperto:** supporto HTML (solo
+      LaTeX per scelta esplicita). ~~Retry automatico sul budget di ±5 caratteri~~ — fatto in una
+      sessione successiva (vedi il blockquote in cima a questo documento).
+
+### Rischi/gap noti, a bassa urgenza ma da non dimenticare
+
+- **Nessun test automatico** sul vincolo D1 ("ogni query per-utente filtra per `user_id`") —
+  verificato a mano ripetutamente in questa sessione (isolamento cross-utente con due utenti
+  reali, più volte), ma non c'è una suite che lo garantisca contro regressioni future.
+- **`npm audit`**: 4 vulnerabilità moderate in una dipendenza transitiva di `drizzle-kit`
+  (solo tooling locale, non codice di produzione) — non fixabile senza un downgrade rotto,
+  da rivalutare quando `drizzle-kit` aggiorna la dipendenza a monte.
+- **Aggiornato:** il lavoro che questa nota segnalava come non committato lo è stato nel
+  frattempo (commit `32b48f7`, `88f4452`) prima dell'inizio di questa sessione — `git status`
+  era pulito quando questa sessione è partita. Il lavoro di *questa* sessione (Fase 4 completa,
+  rifiniture backend, Fase 5 iniziata) è stato committato e pushato su richiesta esplicita
+  dell'utente a fine sessione — vedi il commit corrispondente per l'elenco file. Il lavoro della
+  continuazione successiva nella stessa giornata (Fase 5 collegata al flusso swipe, Fase 6
+  iniziata) è documentato qui e verrà committato/pushato allo stesso modo a fine sessione.
+- **Due bug reali trovati e corretti durante la prima parte di questa sessione, entrambi con causa
+  non ovvia:** (1) `TrackerPage.tsx`'s `handleDrop` chiamava `setState` nel corpo della funzione
+  factory invocata durante il render (`onDrop={handleDrop(status)}`), non dentro la closure
+  restituita — loop di re-render infinito ("Too many re-renders"), catturato da un vero test
+  Playwright, non da un lint. (2) il singleton del browser headless condiviso
+  (`lib/headless-browser.mjs`) cachava per sempre il browser risolto senza mai controllare
+  `isConnected()` — sotto pressione di memoria il processo Chromium può morire da solo, e ogni
+  chiamata successiva falliva silenziosamente finché non è stato aggiunto un controllo di salute +
+  rilancio. Entrambi i dettagli completi sono nelle sezioni pertinenti di `swipe-web/README.md` e
+  `server/README.md`.
+- **Nota per completezza (non un bug nuovo):** la classificazione captcha invisibile-vs-interattiva
+  di Fase 5 (distinguere `size=invisible`/`.grecaptcha-badge` da una sfida vera) è stata trovata e
+  corretta PRIMA del primo commit di questa sessione (`9bda46b` la contiene già) — non va confusa
+  con i bug della continuazione elencati sotto, con cui è facile sovrapporla essendo nello stesso
+  modulo.
+- **Altri due bug reali trovati e corretti nella continuazione** (dopo il primo commit): (1) un
+  processo server rimasto attivo da prima di questa continuazione ha inizialmente mascherato il
+  test del wiring swipe→apply-analysis (rispondeva su `:3000` col codice vecchio) — promemoria
+  operativo: verificare sempre `ps aux`/`lsof -i :PORT` prima di fidarsi che un riavvio abbia avuto
+  effetto, non solo il log di avvio. (2) `apiFetch` (frontend) impostava sempre
+  `content-type: application/json` anche su un POST senza `body`, e Fastify rifiuta un body vuoto
+  sotto quel content-type — corretto nel wrapper stesso (default a `'{}'`), non solo nel singolo
+  punto di chiamata che l'ha fatto emergere. Dettagli completi nelle sezioni pertinenti di
+  `server/README.md` e `swipe-web/README.md`.
+
+## 4. Prossimi passi — ordine consigliato
+
+Aggiorna l'ordine "MVP" del piano originale (vedi git history di questo file da prima del merge)
+alla luce di cosa è stato fatto:
+
+1. ~~Decidere sul lavoro non committato~~ — fatto (vedi §3): era già committato quando questa
+   sessione è partita.
+2. ~~Completare Fase 4~~ — fatto in questa sessione: kanban tracker (4.4, drag-and-drop reale +
+   fallback `<select>`), feedback loop (4.3, come suggerimento singolo applicabile — non un
+   aggiustamento automatico dei pesi di ranking, vedi `swipe-web/README.md`), Analytics e
+   Settings screens, tutto verificato con Playwright reale. **Ancora aperto:** test touch reale
+   su device fisico (non fattibile in questo ambiente), "save for later" che risorge.
+3. ~~Rifiniture backend aperte~~ — tutte e tre fatte in questa sessione: ~~fallback Playwright per
+   liveness `uncertain`~~ (`modules/liveness/browser-fallback.mjs`, riusa `liveness-browser.mjs`
+   invariato, verificato dal vivo), ~~throttling per dominio verso gli ATS~~ (`run-scan.mjs`,
+   raggruppamento per provider id, verificato con uno scan reale su 100 aziende), ~~route
+   "impostazioni" reattiva~~ (`modules/settings`).
+4. ~~Fase 5 — classificatore auto/assistito/manuale~~ — backend fatto e **ora collegato al
+   flusso swipe** (innesco automatico fire-and-forget + badge nel tracker via LEFT JOIN),
+   verificato dal vivo. ~~Rilevamento multi-step~~ e ~~euristica di Livello 1 per un provider in
+   più (`successfactors`)~~ fatti in una sessione successiva, entrambi verificati dal vivo — vedi
+   il blockquote in cima a questo documento e `server/README.md`'s `modules/apply-analysis`.
+   **Resta da fare:** — cosa più importante — verificare il classificatore su un campione più
+   ampio di provider reali prima di fidarsene in produzione (oggi 4 dei 57 provider disponibili
+   hanno evidenza dal vivo diretta), e il blind spot shadow-DOM scoperto su SmartRecruiters
+   (degrada comunque in modo sicuro a `manual`, ma per il motivo sbagliato).
+5. 🟢 **Fase 6 — tailoring documenti, rifatta da capo (D8):** capovolta a metà sviluppo su
+   richiesta esplicita e non negoziabile dell'utente — il sistema non deve mai generare un CV o
+   una cover letter da zero. La versione precedente di questa riga (D6, generazione da markdown
+   canonico) è stata rimossa nella stessa sessione, prima di essere mai committata. Ricostruita
+   come "upload + tailoring in place" (CV `.tex` singolo file, cover letter bundle a 3 file),
+   riusando **esattamente** `lib/latex-content.mjs`/`lib/letter-content.mjs` — la stessa
+   meccanica che la CLI usa già in `modes/latex-tex.md`/`modes/cover-letter-tex.md`. Verificato
+   in due metà: meccanica pura al 100% con dati reali/sintetici (estrazione slot/manifest, budget
+   di ±5 caratteri, guardrail anti-fabbricazione, `applyPatches`/`applyLetterPatches`), HTTP
+   reale fino al confine Anthropic per entrambi i percorsi — vedi `server/README.md`. **Resta da
+   fare, in ordine consigliato:**
+   - Supporto HTML per l'upload (solo LaTeX per ora, scelta esplicita presa con l'utente — la CLI
+     stessa non ha mai avuto un equivalente "bring your own template" per HTML)
+   - ~~Vista diff prima/dopo nella UI~~ — fatto nella stessa continuazione (`GET /cv/canonical`/
+     `GET /cover-letter/canonical` + `DiffModal.tsx`, `diffLines` da jsdiff), verificato con un
+     browser reale.
+   - ~~Retry automatico quando i patch del CV superano il budget di ±5 caratteri~~ — fatto in una
+     sessione successiva: fino a due retry mirati solo sugli slot in violazione, e uno slot ancora
+     fuori budget dopo i retry viene scartato singolarmente (`droppedSlots`) invece di far fallire
+     l'intera tailoring con `422` — vedi il blockquote in cima a questo documento e
+     `server/README.md`'s `modules/tailor`.
+   - ~~Ingestione CV caricato in PDF~~ — **solo percorso (a)** ("usa il mio PDF così com'è") fatto
+     in una sessione successiva: `uploadCanonicalCvPdf` + `getCanonicalDocument` esteso ad
+     accettare sia `latex` sia `pdf_uploaded` (l'upload più recente vince, i due percorsi sono
+     mutuamente esclusivi) + `tailorCvForApplication` che rileva un canonico PDF e si ferma prima
+     della pipeline LLM (`tailored: false`, costo zero, il PDF copiato tale e quale per
+     l'application). **Percorso (b)** ("importa il mio PDF" → parsing verso un canonico
+     markdown/`.tex` → review obbligatoria) resta non costruito — è una feature diversa e più
+     rischiosa (accuratezza del parsing), deliberatamente non tentata qui — vedi il blockquote in
+     cima a questo documento e `server/README.md`'s `modules/tailor`.
+   - Verifica con un motore LaTeX reale (tectonic/pdflatex) o una `ANTHROPIC_API_KEY` reale —
+     entrambi assenti in questo ambiente di sviluppo
+6. 🟡 **Fase 7 — one-click apply, iniziata con scope ridotto (D9):** compilazione del modulo reale
+   + anteprima screenshot fatte e verificate dal vivo (`modules/apply` + `modules/applicant-profile`);
+   **mai invio automatico**, per scelta esplicita (gate umano sempre, coerente coi rischi §3 del
+   documento originale: ToS ATS, CAPTCHA, doppia application). **Resta da fare:**
+   - Invio con conferma esplicita (la vera "one-click", tuttora rimandata — vedi D9)
+   - Testare su altri vendor ATS reali con un `mode='auto'` genuino (solo Greenhouse finora)
+   - Retry/correzione assistita per un campo lasciato vuoto
+7. ~~Multi-LLM: modello ibrido hosted + bring-your-own-key (D11.2, recuperata via merge — D14)~~ —
+   **fatta** (`modules/llm`, D13 in `DECISIONS.md`): preferenza provider + storage cifrato
+   (AES-256-GCM) della chiave utente. `evaluate/llm-client.mjs`/`anthropic-client.mjs`/
+   `gemini-client.mjs` **eliminati** (Anthropic-only, D10's implementazione più leggera) e
+   sostituiti da un dispatcher unico (`call-model.mjs`) dietro cui ogni punto di chiamata (evaluate,
+   D8's tailor CV/cover letter, apply-email, chat) passa. **3 provider effettivi** (non 4):
+   Anthropic BYOK, Gemini, e OpenAI-compatible — quest'ultimo copre anche un Ollama locale (stessa
+   API HTTP compatibile OpenAI, non un quarto provider da mantenere). **Non riverificato dal vivo
+   dopo il merge** (era verificato end-to-end sul branch originale, prima che D8's `run-cv-tailor.mjs`/
+   `run-cover-letter-tailor.mjs` venissero migrati a questo dispatcher) — solo `tsc -b`/`oxlint`/
+   `node --check` puliti.
+8. ~~Chat per-application (D11.3, recuperata via merge — D14)~~ — **fatta** (`modules/chat`, D12 in
+   `DECISIONS.md`): livello aggiuntivo sopra D8's tailoring in-place (le azioni "rigenera" chiamano
+   `tailorCvForApplication`/`tailorCoverLetterForApplication`, non le funzioni da-zero della linea
+   originale — perso il parametro `extraInstructions`, D8 non ha un punto di innesto equivalente).
+   Seed automatico a costo zero su ogni swipe destra/su (riusa il report di valutazione già
+   calcolato); Q&A libera (tier economy, `callModel` esteso con uno storico multi-turno);
+   rigenerazione CV/cover letter deliberata anche in chat, mai automatica. **Non costruito, per
+   scelta di scope (D9):** nessun tool-use/agentic loop reale. **Non riverificato dal vivo dopo il
+   merge**, stesso motivo del punto 7.
+9. ~~Fase 5b — estensione "apply via email" (D11.4, recuperata via merge — D14)~~ — **fatta**:
+   quarto verdetto 🟣📧 `email` nel classificatore Fase 5 (`apply_analyses.mode` enum esteso via
+   migration, rilevamento mailto: DOM primario + fallback JD-text conservativo), con bozza mail su
+   misura (`apply-email-prompt.mjs`/`run-apply-email.mjs`, porto semplificato della variante
+   `hr_application` di `modes/email.md`). Badge 📧 + bottone "Genera bozza email" +
+   `ApplyEmailModal.tsx` in `swipe-web/`, integrata senza conflitto concettuale con D8 (percorso
+   indipendente, mai un CV/cover letter). **Non ancora verificato dal vivo su un job reale con
+   email come canale organico**, né riverificato in questa forma fusa.
+10. **Fase 9 — hardening/deploy**, incluso **Hosting** (l'unica "decisione rimandata" ancora aperta).
+
+**Esplicitamente escluso, non un "non ancora" (D11.1, recuperata via merge — D14):** collegare
+l'account personale dell'utente a LinkedIn/Indeed per la ricerca (login/scraping/automazione su
+credenziali personali) — rischio di ban dell'account già noto ("LinkedIn Easy Apply con credenziali
+dell'utente gestite dal server"), confermato fuori scope in modo esplicito. Lo scanner resta sulle
+API pubbliche degli ATS. Da riaprire solo con una discussione esplicita, non silenziosamente.
+
+**Non recuperato dal branch isolato, per scelta esplicita (D14 in `DECISIONS.md`):**
+`modules/apply-execute`'s submit reale (contraddice D9 — "mai invio automatico" resta la regola in
+vigore) e `modules/documents`'s ingestione PDF path (b) (produce un CV canonico markdown
+incompatibile con la pipeline di tailoring D8, solo `.tex`).
+
+**Promemoria dai rischi individuati nel piano originale, ancora tutti validi e sempre più rilevanti
+man mano che si entra in Fase 5/6/7:** ToS degli ATS e anti-bot (gate umano sempre), costi LLM
+fuori controllo (imbuto già in D4, budget cap già in Fase 2 — tenerlo d'occhio quando arrivano
+più utenti reali), qualità→spam (mai abbassare la soglia 4.0/5 per mostrare più card), nessuna
+skill fabbricata nel tailoring (vincolo di prodotto da testare automaticamente in Fase 6, non solo
+promesso), fragilità dei form ATS (degradazione AUTO→ASSISTITO, mai un errore silenzioso).
