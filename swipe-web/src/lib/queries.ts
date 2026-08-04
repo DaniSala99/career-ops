@@ -145,6 +145,14 @@ export interface CanonicalCvPdfInfo {
   createdAt: string;
 }
 
+// Mirrors CanonicalCvPdfInfo — the cover letter's own PDF-as-is path
+// (server/README.md's modules/tailor, attachUploadedCoverLetterPdf).
+export interface CanonicalCoverLetterPdfInfo {
+  id: string;
+  format: 'pdf_uploaded';
+  createdAt: string;
+}
+
 export type CanonicalCvDetail =
   | { id: string; format: 'latex'; content: string; family: string | null; createdAt: string }
   | { id: string; format: 'pdf_uploaded'; createdAt: string };
@@ -180,6 +188,11 @@ export interface CvTailorResult {
 
 export interface CoverLetterTailorResult {
   document: { id: string; fileUrl: string };
+  // false only for a PDF-as-is canonical cover letter (mirrors
+  // CvTailorResult's own tailored/reason fields) — every field below is
+  // meaningless in that case (no LLM call was made, nothing was patched).
+  tailored?: boolean;
+  reason?: string;
   infoFieldsPatched: number;
   bodyPatched: boolean;
   model?: string;
@@ -223,6 +236,24 @@ export function uploadCanonicalCoverLetter(main: File, info: File, body: File, e
   return uploadFormData<CanonicalCoverLetterInfo>('/tailor/cover-letter/upload', form);
 }
 
+export function uploadCanonicalCvZip(file: File): Promise<CanonicalCvInfo> {
+  const form = new FormData();
+  form.set('file', file);
+  return uploadFormData<CanonicalCvInfo>('/tailor/cv/upload-zip', form);
+}
+
+export function uploadCanonicalCoverLetterZip(file: File): Promise<CanonicalCoverLetterInfo> {
+  const form = new FormData();
+  form.set('file', file);
+  return uploadFormData<CanonicalCoverLetterInfo>('/tailor/cover-letter/upload-zip', form);
+}
+
+export function uploadCanonicalCoverLetterPdf(file: File): Promise<CanonicalCoverLetterPdfInfo> {
+  const form = new FormData();
+  form.set('file', file);
+  return uploadFormData<CanonicalCoverLetterPdfInfo>('/tailor/cover-letter/upload-pdf', form);
+}
+
 export function tailorCvForApplication(applicationId: string): Promise<CvTailorResult> {
   return apiFetch<CvTailorResult>(`/tailor/${applicationId}/cv`, { method: 'POST' });
 }
@@ -239,7 +270,11 @@ export function fetchCanonicalCv(): Promise<CanonicalCvDetail> {
   return apiFetch('/tailor/cv/canonical');
 }
 
-export function fetchCanonicalCoverLetter(): Promise<{ id: string; infoTex: string; bodyTex: string; createdAt: string }> {
+export type CanonicalCoverLetterDetail =
+  | { id: string; format: 'latex'; infoTex: string; bodyTex: string; createdAt: string }
+  | { id: string; format: 'pdf_uploaded'; createdAt: string };
+
+export function fetchCanonicalCoverLetter(): Promise<CanonicalCoverLetterDetail> {
   return apiFetch('/tailor/cover-letter/canonical');
 }
 
