@@ -6,10 +6,8 @@ import {
   fetchSearchProfiles,
   updateMe,
   updateSearchProfile,
-  uploadCanonicalCv,
   uploadCanonicalCvPdf,
   uploadCanonicalCvZip,
-  uploadCanonicalCoverLetter,
   uploadCanonicalCoverLetterZip,
   uploadCanonicalCoverLetterPdf,
   fetchApplicantProfile,
@@ -362,15 +360,10 @@ function SearchProfilesSection() {
  * preamble/layout — see server/README.md's modules/tailor).
  */
 function DocumentsSection() {
-  const [cvInfo, setCvInfo] = useState<{ family: string; slotCount: number } | null>(null);
-  const [cvError, setCvError] = useState<string | null>(null);
-  const [cvUploading, setCvUploading] = useState(false);
-  const cvInputRef = useRef<HTMLInputElement>(null);
-
-  // Roadmap Fase 6.3's path (a): a ready-made PDF with nothing to tailor —
-  // an alternative to the .tex upload above, not a supplement to it (the
-  // backend treats whichever canonical CV was uploaded most recently as
-  // THE canonical one, see server/README.md's modules/tailor).
+  // Only zip (a full LaTeX project) or a ready-made PDF are offered as
+  // canonical-document sources — no bare-.tex upload path in the UI
+  // (the backend routes for it still exist, e.g. for API/script use, but
+  // this component deliberately doesn't surface them).
   const [cvPdfInfo, setCvPdfInfo] = useState<{ createdAt: string } | null>(null);
   const [cvPdfError, setCvPdfError] = useState<string | null>(null);
   const [cvPdfUploading, setCvPdfUploading] = useState(false);
@@ -380,13 +373,6 @@ function DocumentsSection() {
   const [cvZipError, setCvZipError] = useState<string | null>(null);
   const [cvZipUploading, setCvZipUploading] = useState(false);
   const cvZipInputRef = useRef<HTMLInputElement>(null);
-
-  const [letterInfo, setLetterInfo] = useState<{ files: string[] } | null>(null);
-  const [letterError, setLetterError] = useState<string | null>(null);
-  const [letterUploading, setLetterUploading] = useState(false);
-  const mainInputRef = useRef<HTMLInputElement>(null);
-  const infoInputRef = useRef<HTMLInputElement>(null);
-  const bodyInputRef = useRef<HTMLInputElement>(null);
 
   const [letterZipInfo, setLetterZipInfo] = useState<{ files: string[] } | null>(null);
   const [letterZipError, setLetterZipError] = useState<string | null>(null);
@@ -398,23 +384,6 @@ function DocumentsSection() {
   const [letterPdfUploading, setLetterPdfUploading] = useState(false);
   const letterPdfInputRef = useRef<HTMLInputElement>(null);
 
-  async function handleCvUpload() {
-    const file = cvInputRef.current?.files?.[0];
-    if (!file) return;
-    setCvUploading(true);
-    setCvError(null);
-    try {
-      const result = await uploadCanonicalCv(file);
-      setCvInfo({ family: result.family, slotCount: result.slotCount });
-      setCvPdfInfo(null); // this upload is now the canonical CV, not the PDF
-      setCvZipInfo(null); // ...nor the zip project
-    } catch (err) {
-      setCvError(err instanceof ApiError ? err.message : 'Errore imprevisto');
-    } finally {
-      setCvUploading(false);
-    }
-  }
-
   async function handleCvPdfUpload() {
     const file = cvPdfInputRef.current?.files?.[0];
     if (!file) return;
@@ -423,8 +392,7 @@ function DocumentsSection() {
     try {
       const result = await uploadCanonicalCvPdf(file);
       setCvPdfInfo({ createdAt: result.createdAt });
-      setCvInfo(null); // this upload is now the canonical CV, not the .tex
-      setCvZipInfo(null); // ...nor the zip project
+      setCvZipInfo(null); // this upload is now the canonical CV, not the zip project
     } catch (err) {
       setCvPdfError(err instanceof ApiError ? err.message : 'Errore imprevisto');
     } finally {
@@ -440,34 +408,11 @@ function DocumentsSection() {
     try {
       const result = await uploadCanonicalCvZip(file);
       setCvZipInfo({ family: result.family, slotCount: result.slotCount, assetCount: result.assetCount ?? 0 });
-      setCvInfo(null); // this upload is now the canonical CV
-      setCvPdfInfo(null);
+      setCvPdfInfo(null); // this upload is now the canonical CV, not the PDF
     } catch (err) {
       setCvZipError(err instanceof ApiError ? err.message : 'Errore imprevisto');
     } finally {
       setCvZipUploading(false);
-    }
-  }
-
-  async function handleLetterUpload() {
-    const main = mainInputRef.current?.files?.[0];
-    const info = infoInputRef.current?.files?.[0];
-    const body = bodyInputRef.current?.files?.[0];
-    if (!main || !info || !body) {
-      setLetterError('Servono tutti e tre i file: main.tex, info.tex, body.tex');
-      return;
-    }
-    setLetterUploading(true);
-    setLetterError(null);
-    try {
-      const result = await uploadCanonicalCoverLetter(main, info, body);
-      setLetterInfo({ files: result.files });
-      setLetterZipInfo(null); // this upload is now the canonical cover letter, not the zip
-      setLetterPdfInfo(null); // ...nor the PDF
-    } catch (err) {
-      setLetterError(err instanceof ApiError ? err.message : 'Errore imprevisto');
-    } finally {
-      setLetterUploading(false);
     }
   }
 
@@ -479,8 +424,7 @@ function DocumentsSection() {
     try {
       const result = await uploadCanonicalCoverLetterZip(file);
       setLetterZipInfo({ files: result.files });
-      setLetterInfo(null);
-      setLetterPdfInfo(null);
+      setLetterPdfInfo(null); // this upload is now the canonical cover letter, not the PDF
     } catch (err) {
       setLetterZipError(err instanceof ApiError ? err.message : 'Errore imprevisto');
     } finally {
@@ -496,8 +440,7 @@ function DocumentsSection() {
     try {
       const result = await uploadCanonicalCoverLetterPdf(file);
       setLetterPdfInfo({ createdAt: result.createdAt });
-      setLetterInfo(null);
-      setLetterZipInfo(null);
+      setLetterZipInfo(null); // this upload is now the canonical cover letter, not the zip project
     } catch (err) {
       setLetterPdfError(err instanceof ApiError ? err.message : 'Errore imprevisto');
     } finally {
@@ -514,36 +457,12 @@ function DocumentsSection() {
       </p>
 
       <div className="documents-upload">
-        <strong>CV (.tex)</strong>
-        <p className="settings-hint">Layout supportati: resumeSubheading, tabularx-itemize, LuxSleek-CV. Verrà adattato per ogni candidatura.</p>
-        <input type="file" accept=".tex" ref={cvInputRef} />
-        <button type="button" className="link-btn" disabled={cvUploading} onClick={handleCvUpload}>
-          {cvUploading ? 'Carico…' : 'Carica CV'}
-        </button>
-        {cvInfo && <p className="saved-note">Caricato ✓ — layout {cvInfo.family}, {cvInfo.slotCount} sezioni modificabili</p>}
-        {cvError && <p className="tailor-error">{cvError}</p>}
-      </div>
-
-      <div className="documents-upload">
-        <strong>Oppure: CV già pronto (PDF)</strong>
+        <strong>Progetto CV completo (.zip)</strong>
         <p className="settings-hint">
-          Nessun tailoring possibile su un PDF — verrà allegato così com'è a ogni candidatura.
-          Sostituisce il CV .tex sopra come documento canonico (vale l'ultimo caricato).
-        </p>
-        <input type="file" accept="application/pdf" ref={cvPdfInputRef} />
-        <button type="button" className="link-btn" disabled={cvPdfUploading} onClick={handleCvPdfUpload}>
-          {cvPdfUploading ? 'Carico…' : 'Carica PDF'}
-        </button>
-        {cvPdfInfo && <p className="saved-note">Caricato ✓ — usato così com'è, nessun tailoring</p>}
-        {cvPdfError && <p className="tailor-error">{cvPdfError}</p>}
-      </div>
-
-      <div className="documents-upload">
-        <strong>Oppure: progetto CV completo (.zip)</strong>
-        <p className="settings-hint">
-          Uno zip con il tuo .tex e gli asset che usa (immagini, .cls, font). Deve contenere
-          esattamente un file .tex; tutto il resto viene copiato accanto ad esso ad ogni
-          candidatura, così i riferimenti relativi funzionano in compilazione.
+          Uno zip con il tuo .tex (layout supportati: resumeSubheading, tabularx-itemize,
+          LuxSleek-CV) e gli asset che usa (immagini, .cls, font). Deve contenere esattamente un
+          file .tex; tutto il resto viene copiato accanto ad esso ad ogni candidatura, così i
+          riferimenti relativi funzionano in compilazione. Verrà adattato per ogni candidatura.
         </p>
         <input type="file" accept=".zip" ref={cvZipInputRef} />
         <button type="button" className="link-btn" disabled={cvZipUploading} onClick={handleCvZipUpload}>
@@ -558,24 +477,23 @@ function DocumentsSection() {
       </div>
 
       <div className="documents-upload">
-        <strong>Cover letter (main.tex + info.tex + body.tex)</strong>
-        <div className="documents-upload-fields">
-          <label>main.tex <input type="file" accept=".tex" ref={mainInputRef} /></label>
-          <label>info.tex <input type="file" accept=".tex" ref={infoInputRef} /></label>
-          <label>body.tex <input type="file" accept=".tex" ref={bodyInputRef} /></label>
-        </div>
-        <button type="button" className="link-btn" disabled={letterUploading} onClick={handleLetterUpload}>
-          {letterUploading ? 'Carico…' : 'Carica cover letter'}
+        <strong>Oppure: CV già pronto (PDF)</strong>
+        <p className="settings-hint">
+          Nessun tailoring possibile su un PDF — verrà allegato così com'è a ogni candidatura.
+          Sostituisce il progetto zip sopra come documento canonico (vale l'ultimo caricato).
+        </p>
+        <input type="file" accept="application/pdf" ref={cvPdfInputRef} />
+        <button type="button" className="link-btn" disabled={cvPdfUploading} onClick={handleCvPdfUpload}>
+          {cvPdfUploading ? 'Carico…' : 'Carica PDF'}
         </button>
-        {letterInfo && <p className="saved-note">Caricato ✓ — {letterInfo.files.join(', ')}</p>}
-        {letterError && <p className="tailor-error">{letterError}</p>}
+        {cvPdfInfo && <p className="saved-note">Caricato ✓ — usato così com'è, nessun tailoring</p>}
+        {cvPdfError && <p className="tailor-error">{cvPdfError}</p>}
       </div>
 
       <div className="documents-upload">
-        <strong>Oppure: progetto cover letter completo (.zip)</strong>
+        <strong>Progetto cover letter completo (.zip)</strong>
         <p className="settings-hint">
-          Uno zip con main.tex, info.tex, body.tex e qualsiasi asset (es. una firma). Stesso
-          risultato dei tre file separati sopra, in un unico upload.
+          Uno zip con main.tex, info.tex, body.tex e qualsiasi asset (es. una firma).
         </p>
         <input type="file" accept=".zip" ref={letterZipInputRef} />
         <button type="button" className="link-btn" disabled={letterZipUploading} onClick={handleLetterZipUpload}>
