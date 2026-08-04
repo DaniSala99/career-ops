@@ -22,7 +22,7 @@ import {
 import { ApplicationNotFoundError, InsufficientJdError, InvalidPdfError } from './errors.mjs';
 import { listDocumentsForApplication, getDocument, getCanonicalDocument, CanonicalDocumentNotFoundError } from './documents-repo.mjs';
 import { readStoredFile, readDirectoryFile } from '../../lib/file-storage.mjs';
-import { InvalidZipError, DuplicateFilenameInZipError } from '../../lib/zip-extract.mjs';
+import { InvalidZipError, DuplicateFilenameInZipError, ZipTooLargeError } from '../../lib/zip-extract.mjs';
 import { detectFamily } from '../../../../lib/latex-content.mjs';
 import { generateApplyEmailForApplication, NotAnEmailApplicationError, FabricationGuardrailError as EmailFabricationGuardrailError } from './run-apply-email.mjs';
 import { LlmCredentialsMissingError, LlmModelNotConfiguredError } from '../llm/resolve.mjs';
@@ -85,6 +85,7 @@ export default async function tailorRoutes(app) {
       || err instanceof ZipTexCountError
       || err instanceof InvalidZipError
       || err instanceof DuplicateFilenameInZipError
+      || err instanceof ZipTooLargeError
     ) {
       reply.code(422);
       return reply.send({ error: err.message, ...(err.violations ? { violations: err.violations } : {}) });
@@ -95,6 +96,13 @@ export default async function tailorRoutes(app) {
     }
     if (err instanceof NotAnEmailApplicationError) {
       reply.code(409);
+      return reply.send({ error: err.message });
+    }
+    if (err.statusCode === 413) {
+      // @fastify/multipart's own limit error (app.mjs sets fileSize to 5MB)
+      // — pass it through instead of falling into the generic 500 below,
+      // which was swallowing the real reason for the failure.
+      reply.code(413);
       return reply.send({ error: err.message });
     }
     app.log.error({ err }, 'tailor request failed');
