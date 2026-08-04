@@ -141,8 +141,8 @@ export function TrackerPage() {
           documentId: result.document.id,
           content: cvResult?.document.content,
           droppedSlots: cvResult?.droppedSlots,
-          tailored: cvResult?.tailored,
-          reason: cvResult?.reason,
+          tailored: result.tailored,
+          reason: result.reason,
         },
       }));
     } catch (err) {
@@ -177,8 +177,16 @@ export function TrackerPage() {
           sections: [{ label: 'CV (.tex)', oldText: canonical.content, newText: result.content ?? '' }],
         });
       } else {
-        const [canonical, tailoredInfo, tailoredBody] = await Promise.all([
-          fetchCanonicalCoverLetter(),
+        const canonical = await fetchCanonicalCoverLetter();
+        if (canonical.format === 'pdf_uploaded') {
+          // Same defensive case as the CV branch above — the diff button is
+          // hidden for a tailored:false result, so this shouldn't normally
+          // be reachable, but stay honest rather than crash on missing
+          // infoTex/bodyTex if it ever is.
+          setTailorErrors((current) => ({ ...current, [key]: 'Cover letter canonica è un PDF caricato così com\'è — nessun testo da confrontare' }));
+          return;
+        }
+        const [tailoredInfo, tailoredBody] = await Promise.all([
           fetchBundleFile(applicationId, result.documentId, 'info.tex'),
           fetchBundleFile(applicationId, result.documentId, 'body.tex'),
         ]);
