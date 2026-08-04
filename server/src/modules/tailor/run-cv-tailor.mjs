@@ -13,7 +13,7 @@ import { compileLatexFile } from '../../../../generate-latex.mjs';
 import { checkNoFabrication } from './guardrail.mjs';
 import { buildCvPatchPrompt, buildCvPatchRetryPrompt } from './latex-cv-prompt.mjs';
 import { createDocument, getCanonicalDocument, getLatestTailoredDocument } from './documents-repo.mjs';
-import { saveFile, readStoredFile, saveDirectoryFiles } from '../../lib/file-storage.mjs';
+import { saveFile, readStoredFile, saveDirectoryFiles, copyDirectoryFiles, resolveStoragePath } from '../../lib/file-storage.mjs';
 import { extractZipEntries } from '../../lib/zip-extract.mjs';
 import { ApplicationNotFoundError, InsufficientJdError, InvalidPdfError } from './errors.mjs';
 
@@ -239,14 +239,28 @@ export async function tailorCvForApplication(userId, applicationId) {
 
   const patchedTex = applyPatches(canonical.content, patches, slots);
 
-  const document = await createDocument(userId, {
-    applicationId,
-    kind: 'cv',
-    format: 'latex',
-    content: patchedTex,
-  });
-
-  const compile = await compileTexAndStore(userId, applicationId, patchedTex);
+  let document;
+  let compile;
+  if (canonical.fileUrl) {
+    // Canonical CV came from a zip (Task 2) — its assets live in
+    // canonical.fileUrl; copy them into a fresh per-application directory
+    // alongside the patched cv.tex and compile there (compileCvBundleAndStore),
+    // same "every application keeps exactly what was used, forever"
+    // principle as attachUploadedCvPdf and the cover-letter bundle path.
+    const outDocId = randomUUID();
+    const outRelDir = `${userId}/${applicationId}/cv/${outDocId}`;
+    await copyDirectoryFiles(canonical.fileUrl, outRelDir, ['cv.tex']);
+    await saveDirectoryFiles(outRelDir, [{ name: 'cv.tex', buffer: Buffer.from(patchedTex, 'utf-8') }]);
+    document = await createDocument(userId, {
+      id: outDocId, applicationId, kind: 'cv', format: 'latex', content: patchedTex, fileUrl: outRelDir,
+    });
+    compile = await compileCvBundleAndStore(userId, applicationId, outRelDir, patchedTex);
+  } else {
+    document = await createDocument(userId, {
+      applicationId, kind: 'cv', format: 'latex', content: patchedTex,
+    });
+    compile = await compileTexAndStore(userId, applicationId, patchedTex);
+  }
 
   return {
     document,
@@ -352,4 +366,32 @@ async function compileTexAndStore(userId, applicationId, texContent) {
   } finally {
     await rm(workDir, { recursive: true, force: true });
   }
+}
+
+/**
+ * Compiles a CV bundle that already lives in real storage (a zip-uploaded
+ * canonical CV's per-application copy, see tailorCvForApplication) — no
+ * temp-dir round trip needed, unlike compileTexAndStore's single-file case,
+ * because the sibling assets (images, .cls, etc.) already sit next to
+ * cv.tex in outRelDir, and generate-latex.mjs's compileLatexFile runs the
+ * LaTeX engine with cwd = the .tex file's own directory, so relative asset
+ * references resolve correctly with no path rewriting.
+ */
+async function compileCvBundleAndStore(userId, applicationId, outRelDir, patchedTex) {
+  const absDir = resolveStoragePath(outRelDir);
+  const texPath = join(absDir, 'cv.tex');
+  const pdfPath = join(absDir, 'cv.pdf');
+  const report = await compileLatexFile(texPath, patchedTex, pdfPath, true);
+  if (!report.compiled) {
+    return { compiled: false, error: report.compileError || (report.issues || []).join('; ') || 'unknown error' };
+  }
+
+  const pdfBuffer = await readFile(pdfPath);
+  const pdfDocId = randomUUID();
+  const storageRelPath = `${userId}/${applicationId}/${pdfDocId}.pdf`;
+  await saveFile(storageRelPath, pdfBuffer);
+  const pdfDocument = await createDocument(userId, {
+    id: pdfDocId, applicationId, kind: 'cv', format: 'pdf', fileUrl: storageRelPath,
+  });
+  return { compiled: true, pdfDocument, pageCount: report.pdf?.pageCount };
 }
