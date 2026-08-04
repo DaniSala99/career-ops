@@ -407,6 +407,7 @@ function DocumentsSection() {
       const result = await uploadCanonicalCv(file);
       setCvInfo({ family: result.family, slotCount: result.slotCount });
       setCvPdfInfo(null); // this upload is now the canonical CV, not the PDF
+      setCvZipInfo(null); // ...nor the zip project
     } catch (err) {
       setCvError(err instanceof ApiError ? err.message : 'Errore imprevisto');
     } finally {
@@ -423,6 +424,7 @@ function DocumentsSection() {
       const result = await uploadCanonicalCvPdf(file);
       setCvPdfInfo({ createdAt: result.createdAt });
       setCvInfo(null); // this upload is now the canonical CV, not the .tex
+      setCvZipInfo(null); // ...nor the zip project
     } catch (err) {
       setCvPdfError(err instanceof ApiError ? err.message : 'Errore imprevisto');
     } finally {
@@ -460,6 +462,8 @@ function DocumentsSection() {
     try {
       const result = await uploadCanonicalCoverLetter(main, info, body);
       setLetterInfo({ files: result.files });
+      setLetterZipInfo(null); // this upload is now the canonical cover letter, not the zip
+      setLetterPdfInfo(null); // ...nor the PDF
     } catch (err) {
       setLetterError(err instanceof ApiError ? err.message : 'Errore imprevisto');
     } finally {
