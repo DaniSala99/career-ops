@@ -13,7 +13,8 @@ import { compileLatexFile } from '../../../../generate-latex.mjs';
 import { checkNoFabrication } from './guardrail.mjs';
 import { buildCvPatchPrompt, buildCvPatchRetryPrompt } from './latex-cv-prompt.mjs';
 import { createDocument, getCanonicalDocument, getLatestTailoredDocument } from './documents-repo.mjs';
-import { saveFile, readStoredFile } from '../../lib/file-storage.mjs';
+import { saveFile, readStoredFile, saveDirectoryFiles } from '../../lib/file-storage.mjs';
+import { extractZipEntries } from '../../lib/zip-extract.mjs';
 import { ApplicationNotFoundError, InsufficientJdError, InvalidPdfError } from './errors.mjs';
 
 const MIN_JD_LENGTH = 200;
@@ -46,6 +47,16 @@ export class RenderEngineError extends Error {
   constructor(message) {
     super(message);
     this.name = 'RenderEngineError';
+  }
+}
+
+export class ZipTexCountError extends Error {
+  constructor(count, names) {
+    const detail = count === 0
+      ? 'no .tex file found in the zip'
+      : `zip must contain exactly one .tex file, found ${count}: ${names.join(', ')}`;
+    super(`CV zip upload: ${detail}`);
+    this.name = 'ZipTexCountError';
   }
 }
 
@@ -87,6 +98,40 @@ export async function uploadCanonicalCvPdf(userId, buffer) {
   const storageRelPath = `${userId}/canonical/cv-pdf/${docId}.pdf`;
   await saveFile(storageRelPath, buffer);
   return createDocument(userId, { id: docId, kind: 'cv', format: 'pdf_uploaded', fileUrl: storageRelPath });
+}
+
+/**
+ * Same canonical-CV upload as uploadCanonicalCv, but from a zip of the
+ * user's whole LaTeX project instead of a bare .tex file — so
+ * \includegraphics/custom .cls/font files work. Requires exactly one .tex
+ * entry (that becomes the tailorable source, same validation as the plain
+ * upload); everything else is stored as a sibling asset in the same
+ * directory, so tectonic/pdflatex's cwd-relative asset resolution
+ * (generate-latex.mjs runs the compiler with cwd = the .tex file's own
+ * directory) picks them up automatically at compile time — no path
+ * rewriting needed.
+ */
+export async function uploadCanonicalCvZip(userId, zipBuffer) {
+  const entries = extractZipEntries(zipBuffer);
+  const texEntries = entries.filter((e) => e.name.toLowerCase().endsWith('.tex'));
+  if (texEntries.length !== 1) {
+    throw new ZipTexCountError(texEntries.length, texEntries.map((e) => e.name));
+  }
+  const texContent = texEntries[0].buffer.toString('utf-8');
+
+  const family = detectFamily(texContent);
+  if (!family) throw new UnsupportedLatexLayoutError();
+  const slots = extractSlots(texContent, family);
+
+  const assets = entries.filter((e) => e !== texEntries[0]);
+  const docId = randomUUID();
+  const relDir = `${userId}/canonical/cv/${docId}`;
+  await saveDirectoryFiles(relDir, [{ name: 'cv.tex', buffer: texEntries[0].buffer }, ...assets]);
+
+  const document = await createDocument(userId, {
+    id: docId, kind: 'cv', format: 'latex', content: texContent, fileUrl: relDir,
+  });
+  return { ...document, family, slotCount: slots.length, assetCount: assets.length };
 }
 
 /**

@@ -2,8 +2,10 @@ import { requireAuth } from '../auth/require-auth.mjs';
 import {
   uploadCanonicalCv,
   uploadCanonicalCvPdf,
+  uploadCanonicalCvZip,
   tailorCvForApplication,
   UnsupportedLatexLayoutError,
+  ZipTexCountError,
   StructuringError as CvStructuringError,
   FabricationGuardrailError as CvFabricationGuardrailError,
 } from './run-cv-tailor.mjs';
@@ -18,6 +20,7 @@ import {
 import { ApplicationNotFoundError, InsufficientJdError, InvalidPdfError } from './errors.mjs';
 import { listDocumentsForApplication, getDocument, getCanonicalDocument, CanonicalDocumentNotFoundError } from './documents-repo.mjs';
 import { readStoredFile, readDirectoryFile } from '../../lib/file-storage.mjs';
+import { InvalidZipError, DuplicateFilenameInZipError } from '../../lib/zip-extract.mjs';
 import { detectFamily } from '../../../../lib/latex-content.mjs';
 import { generateApplyEmailForApplication, NotAnEmailApplicationError, FabricationGuardrailError as EmailFabricationGuardrailError } from './run-apply-email.mjs';
 import { LlmCredentialsMissingError, LlmModelNotConfiguredError } from '../llm/resolve.mjs';
@@ -77,6 +80,9 @@ export default async function tailorRoutes(app) {
       || err instanceof CvFabricationGuardrailError
       || err instanceof CoverLetterFabricationGuardrailError
       || err instanceof EmailFabricationGuardrailError
+      || err instanceof ZipTexCountError
+      || err instanceof InvalidZipError
+      || err instanceof DuplicateFilenameInZipError
     ) {
       reply.code(422);
       return reply.send({ error: err.message, ...(err.violations ? { violations: err.violations } : {}) });
@@ -143,6 +149,18 @@ export default async function tailorRoutes(app) {
     const document = await uploadCanonicalCvPdf(request.userId, buffer);
     reply.code(201);
     return { id: document.id, format: 'pdf_uploaded', createdAt: document.createdAt };
+  });
+
+  app.post('/cv/upload-zip', async (request, reply) => {
+    const data = await request.file();
+    if (!data) {
+      reply.code(400);
+      return { error: 'multipart field "file" (a .zip of your LaTeX project) is required' };
+    }
+    const buffer = await data.toBuffer();
+    const result = await uploadCanonicalCvZip(request.userId, buffer);
+    reply.code(201);
+    return result;
   });
 
   app.post('/:applicationId/cv', async (request, reply) => {
