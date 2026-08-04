@@ -12,6 +12,7 @@ import {
 import {
   uploadCanonicalCoverLetter,
   uploadCanonicalCoverLetterZip,
+  uploadCanonicalCoverLetterPdf,
   tailorCoverLetterForApplication,
   MissingBundleFilesError,
   StructuringError as CoverLetterStructuringError,
@@ -121,11 +122,14 @@ export default async function tailorRoutes(app) {
 
   app.get('/cover-letter/canonical', async (request) => {
     const doc = await getCanonicalDocument(request.userId, 'cover_letter');
+    if (doc.format === 'pdf_uploaded') {
+      return { id: doc.id, format: 'pdf_uploaded', createdAt: doc.createdAt };
+    }
     const [infoTex, bodyTex] = await Promise.all([
       readDirectoryFile(doc.fileUrl, 'info.tex'),
       readDirectoryFile(doc.fileUrl, 'body.tex'),
     ]);
-    return { id: doc.id, infoTex: infoTex.toString('utf-8'), bodyTex: bodyTex.toString('utf-8'), createdAt: doc.createdAt };
+    return { id: doc.id, format: 'latex', infoTex: infoTex.toString('utf-8'), bodyTex: bodyTex.toString('utf-8'), createdAt: doc.createdAt };
   });
 
   app.post('/cv/upload', async (request, reply) => {
@@ -205,6 +209,18 @@ export default async function tailorRoutes(app) {
     const result = await uploadCanonicalCoverLetterZip(request.userId, buffer);
     reply.code(201);
     return result;
+  });
+
+  app.post('/cover-letter/upload-pdf', async (request, reply) => {
+    const data = await request.file();
+    if (!data) {
+      reply.code(400);
+      return { error: 'multipart field "file" (a PDF) is required' };
+    }
+    const buffer = await data.toBuffer();
+    const document = await uploadCanonicalCoverLetterPdf(request.userId, buffer);
+    reply.code(201);
+    return { id: document.id, format: 'pdf_uploaded', createdAt: document.createdAt };
   });
 
   app.post('/:applicationId/cover-letter', async (request, reply) => {

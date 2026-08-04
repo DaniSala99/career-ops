@@ -19,9 +19,9 @@ import {
   createDocument, getCanonicalDocument, CanonicalDocumentNotFoundError,
 } from './documents-repo.mjs';
 import {
-  saveDirectoryFiles, readDirectoryFile, copyDirectoryFiles, resolveStoragePath, saveFile,
+  saveDirectoryFiles, readDirectoryFile, copyDirectoryFiles, resolveStoragePath, saveFile, readStoredFile,
 } from '../../lib/file-storage.mjs';
-import { ApplicationNotFoundError, InsufficientJdError } from './errors.mjs';
+import { ApplicationNotFoundError, InsufficientJdError, InvalidPdfError } from './errors.mjs';
 
 const execFileAsync = promisify(execFile);
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
@@ -106,6 +106,25 @@ export async function uploadCanonicalCoverLetterZip(userId, zipBuffer) {
 }
 
 /**
+ * Mirrors run-cv-tailor.mjs's uploadCanonicalCvPdf exactly: a ready-made
+ * cover-letter PDF with nothing to personalize, stored as its own canonical
+ * shape (format='pdf_uploaded', fileUrl=the PDF, no directory bundle).
+ * Attached unchanged to every application (see attachUploadedCoverLetterPdf)
+ * — the tradeoff (no per-application info.tex/body.tex patching) is the
+ * same one the CV path already makes and the user already understands from
+ * that UI.
+ */
+export async function uploadCanonicalCoverLetterPdf(userId, buffer) {
+  if (buffer.subarray(0, 5).toString('latin1') !== '%PDF-') {
+    throw new InvalidPdfError();
+  }
+  const docId = randomUUID();
+  const storageRelPath = `${userId}/canonical/cover-letter-pdf/${docId}.pdf`;
+  await saveFile(storageRelPath, buffer);
+  return createDocument(userId, { id: docId, kind: 'cover_letter', format: 'pdf_uploaded', fileUrl: storageRelPath });
+}
+
+/**
  * Tailors the user's canonical cover-letter bundle in place for one
  * application: info.tex's per-application fields get patched freely (no
  * character budget — a company name is a different length every time by
@@ -121,12 +140,16 @@ export async function tailorCoverLetterForApplication(userId, applicationId) {
   const job = await getJobById(application.jobId);
   if (!job) throw new ApplicationNotFoundError(applicationId);
 
+  const canonical = await getCanonicalDocument(userId, 'cover_letter');
+  if (canonical.format === 'pdf_uploaded') {
+    return attachUploadedCoverLetterPdf(userId, applicationId, canonical);
+  }
+
   const jdText = (job.descriptionRaw ?? '').trim();
   if (jdText.length < MIN_JD_LENGTH) {
     throw new InsufficientJdError(job.id, jdText.length);
   }
 
-  const canonical = await getCanonicalDocument(userId, 'cover_letter');
   const infoTex = await readDirectoryFile(canonical.fileUrl, 'info.tex');
   const bodyTex = await readDirectoryFile(canonical.fileUrl, 'body.tex');
   const manifest = buildLetterManifest('info.tex', 'body.tex', infoTex.toString('utf-8'), bodyTex.toString('utf-8'));
@@ -279,4 +302,31 @@ async function runLengthGate(pdfPath) {
     }
     return { checked: false, reason: `length gate failed to run: ${err.message}` };
   }
+}
+
+/**
+ * Mirrors run-cv-tailor.mjs's attachUploadedCvPdf: copies the canonical
+ * PDF's bytes into a new per-application document (never points at the
+ * canonical file directly) so an application's attached letter never
+ * silently changes if the user re-uploads a different canonical PDF later.
+ */
+async function attachUploadedCoverLetterPdf(userId, applicationId, canonical) {
+  const buffer = await readStoredFile(canonical.fileUrl);
+  const pdfDocId = randomUUID();
+  const storageRelPath = `${userId}/${applicationId}/${pdfDocId}.pdf`;
+  await saveFile(storageRelPath, buffer);
+  const pdfDocument = await createDocument(userId, {
+    id: pdfDocId, applicationId, kind: 'cover_letter', format: 'pdf_uploaded', fileUrl: storageRelPath,
+  });
+
+  return {
+    document: pdfDocument,
+    tailored: false,
+    reason: 'canonical cover letter is a ready-made PDF you uploaded as-is — nothing to personalize, attached unchanged',
+    infoFieldsPatched: 0,
+    bodyPatched: false,
+    model: null,
+    costUsd: 0,
+    compile: { compiled: true, pdfDocument },
+  };
 }

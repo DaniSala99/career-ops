@@ -56,10 +56,11 @@ export class CanonicalDocumentNotFoundError extends Error {
 // tailorable `.tex` upload (format='latex') or a ready-made PDF the user
 // wants attached as-is, no tailoring attempted (format='pdf_uploaded' —
 // roadmap Fase 6.3's path (a), see run-cv-tailor.mjs's
-// attachUploadedCvPdf). Cover letters have no PDF-as-is equivalent (the
-// per-application info.tex fields always need patching), so they stay
-// 'latex'-only.
-const CANONICAL_FORMATS_BY_KIND = { cv: ['latex', 'pdf_uploaded'], cover_letter: ['latex'] };
+// attachUploadedCvPdf). Cover letters now also support a PDF-as-is
+// canonical (format='pdf_uploaded') — same tradeoff as the CV's: no
+// per-application info.tex/body.tex personalization is possible on that
+// path, see run-cover-letter-tailor.mjs's attachUploadedCoverLetterPdf.
+const CANONICAL_FORMATS_BY_KIND = { cv: ['latex', 'pdf_uploaded'], cover_letter: ['latex', 'pdf_uploaded'] };
 
 /**
  * The user's canonical uploaded document (applicationId IS NULL) — the
