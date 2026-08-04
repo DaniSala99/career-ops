@@ -3,7 +3,7 @@ import { AnimatePresence } from 'framer-motion';
 import { SwipeCard } from '../components/SwipeCard';
 import { ReasonPicker } from '../components/ReasonPicker';
 import { FeedbackBanner } from '../components/FeedbackBanner';
-import { fetchTopEvaluations, recordSwipe } from '../lib/queries';
+import { fetchTopEvaluations, recordSwipe, runPipelineNow } from '../lib/queries';
 import type { EvaluationEntry, SwipeDirection } from '../lib/types';
 
 // Only 3 cards are ever mounted (top + two peeking behind) — cheap to render,
@@ -24,6 +24,8 @@ export function SwipePage({ onGoToSettings }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [pendingDiscard, setPendingDiscard] = useState<EvaluationEntry | null>(null);
   const [feedbackRefreshKey, setFeedbackRefreshKey] = useState(0);
+  const [running, setRunning] = useState(false);
+  const [runMessage, setRunMessage] = useState<string | null>(null);
   const discardCount = useRef(0);
 
   useEffect(() => {
@@ -31,6 +33,26 @@ export function SwipePage({ onGoToSettings }: Props) {
       .then(setDeck)
       .catch((err) => setError(err.message));
   }, []);
+
+  function handleRunNow() {
+    setRunning(true);
+    setRunMessage(null);
+    runPipelineNow()
+      .then((summary) => {
+        if (summary.errors.length > 0 && summary.evaluated === 0) {
+          setRunMessage(summary.errors[0].error);
+        } else if (summary.evaluated === 0) {
+          setRunMessage(
+            `Nessuna nuova offerta valutata (${summary.candidatesFound} candidate, ${summary.prescoreExcluded} escluse dal pre-filtro).`,
+          );
+        } else {
+          setRunMessage(`${summary.evaluated} nuove offerte valutate.`);
+        }
+        return fetchTopEvaluations(10).then(setDeck);
+      })
+      .catch((err) => setRunMessage(err.message))
+      .finally(() => setRunning(false));
+  }
 
   function finalizeDecision(entry: EvaluationEntry, direction: SwipeDirection, reason?: string) {
     // Optimistic: drop the card immediately, reconcile with the server after.
@@ -60,7 +82,11 @@ export function SwipePage({ onGoToSettings }: Props) {
     return (
       <div className="swipe-page">
         <FeedbackBanner refreshKey={feedbackRefreshKey} onGoToSettings={onGoToSettings} />
-        <p className="empty">Nessuna nuova offerta da valutare oggi. Torna più tardi.</p>
+        <p className="empty">Nessuna nuova offerta da valutare oggi.</p>
+        <button className="run-now-btn" onClick={handleRunNow} disabled={running}>
+          {running ? 'Ricerca in corso…' : '🔍 Cerca ora'}
+        </button>
+        {runMessage && <p className="run-message">{runMessage}</p>}
       </div>
     );
   }
@@ -70,6 +96,13 @@ export function SwipePage({ onGoToSettings }: Props) {
   return (
     <div className="swipe-page">
       <FeedbackBanner refreshKey={feedbackRefreshKey} onGoToSettings={onGoToSettings} />
+
+      <div className="swipe-toolbar">
+        <button className="run-now-btn small" onClick={handleRunNow} disabled={running}>
+          {running ? 'Ricerca in corso…' : '🔍 Cerca ora'}
+        </button>
+        {runMessage && <span className="run-message">{runMessage}</span>}
+      </div>
 
       <div className="card-stack">
         <AnimatePresence>

@@ -21,6 +21,7 @@ import applyAnalysisRoutes from './modules/apply-analysis/routes.mjs';
 import tailorRoutes from './modules/tailor/routes.mjs';
 import applicantProfileRoutes from './modules/applicant-profile/routes.mjs';
 import applyRoutes from './modules/apply/routes.mjs';
+import pipelineRoutes from './modules/pipeline/routes.mjs';
 
 export function buildApp() {
   const app = Fastify({
@@ -77,6 +78,7 @@ export function buildApp() {
   app.register(tailorRoutes, { prefix: '/tailor' });
   app.register(applicantProfileRoutes, { prefix: '/me/applicant-profile' });
   app.register(applyRoutes, { prefix: '/apply' });
+  app.register(pipelineRoutes, { prefix: '/pipeline' });
 
   app.addHook('onClose', async () => {
     await Promise.all([closeDatabaseConnection(), closeRedisConnection(), closeHeadlessBrowser()]);
