@@ -23,6 +23,7 @@ import applicantProfileRoutes from './modules/applicant-profile/routes.mjs';
 import applyRoutes from './modules/apply/routes.mjs';
 import chatRoutes from './modules/chat/routes.mjs';
 import pipelineRoutes from './modules/pipeline/routes.mjs';
+import contactsRoutes from './modules/contacts/routes.mjs';
 
 export function buildApp() {
   const app = Fastify({
@@ -103,6 +104,7 @@ export function buildApp() {
   app.register(settingsRoutes, { prefix: '/me' });
   app.register(analyticsRoutes, { prefix: '/analytics' });
   app.register(applyAnalysisRoutes, { prefix: '/apply-analysis' });
+  app.register(contactsRoutes, { prefix: '/contacts' });
   app.register(tailorRoutes, { prefix: '/tailor' });
   app.register(applicantProfileRoutes, { prefix: '/me/applicant-profile' });
   app.register(applyRoutes, { prefix: '/apply' });
