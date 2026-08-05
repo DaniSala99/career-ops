@@ -33,7 +33,7 @@ export function parseEnrichedContact(matchResponse) {
     name: person.name ?? null,
     title: person.title ?? null,
     email: person.email ?? null,
-    emailVerified: person.email_status === 'verified',
+    emailVerified: person.email_status === 'verified' && !!person.email && !person.email.startsWith('email_not_unlocked'),
     linkedinUrl: person.linkedin_url ?? null,
   };
 }
@@ -61,8 +61,13 @@ export async function lookupContact({ company, domain, apiKey, fetchImpl = fetch
   if (searchRes.status === 402 || searchRes.status === 429) return { contact: null, reason: 'quota_exceeded' };
   if (!searchRes.ok) return { contact: null, reason: `search_error_${searchRes.status}` };
 
-  const searchJson = await searchRes.json();
-  const candidate = pickPrimaryCandidate(searchJson.people);
+  let searchJson;
+  try {
+    searchJson = await searchRes.json();
+  } catch {
+    return { contact: null, reason: 'invalid_response' };
+  }
+  const candidate = pickPrimaryCandidate(searchJson?.people);
   if (!candidate) return { contact: null, reason: 'no_match' };
 
   let matchRes;
@@ -74,6 +79,11 @@ export async function lookupContact({ company, domain, apiKey, fetchImpl = fetch
   if (matchRes.status === 402 || matchRes.status === 429) return { contact: null, reason: 'quota_exceeded' };
   if (!matchRes.ok) return { contact: null, reason: `enrich_error_${matchRes.status}` };
 
-  const contact = parseEnrichedContact(await matchRes.json());
+  let contact;
+  try {
+    contact = parseEnrichedContact(await matchRes.json());
+  } catch {
+    return { contact: null, reason: 'invalid_response' };
+  }
   return { contact, reason: contact ? undefined : 'no_match' };
 }
