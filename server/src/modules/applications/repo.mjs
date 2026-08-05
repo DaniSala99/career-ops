@@ -60,7 +60,7 @@ export async function getApplicationWithJob(userId, id) {
   // projection, every field null — collapse that to a plain `null` so the
   // caller can do a simple truthy check instead of "is every field null".
   if (row.applyAnalysis && row.applyAnalysis.mode === null) row.applyAnalysis = null;
-  if (row.contact && row.contact.name === null) row.contact = null;
+  if (row.contact && row.contact.emailVerified === null) row.contact = null;
   return row;
 }
 
@@ -150,7 +150,7 @@ export async function listApplicationsWithJobs(userId, { status } = {}) {
   // See getApplicationWithJob's comment — collapse an all-null LEFT JOIN miss to `null`.
   for (const row of rows) {
     if (row.applyAnalysis && row.applyAnalysis.mode === null) row.applyAnalysis = null;
-    if (row.contact && row.contact.name === null) row.contact = null;
+    if (row.contact && row.contact.emailVerified === null) row.contact = null;
   }
   return rows;
 }
