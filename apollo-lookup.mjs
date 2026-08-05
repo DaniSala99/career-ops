@@ -108,7 +108,12 @@ export async function lookupContact({ company, domain, role, apiKey, fetchImpl =
     return { available: true, contact: null, reason: `search_error_${searchRes.status}` };
   }
 
-  const searchJson = await searchRes.json();
+  let searchJson;
+  try {
+    searchJson = await searchRes.json();
+  } catch {
+    return { available: true, contact: null, reason: 'invalid_response' };
+  }
   const candidate = pickPrimaryCandidate(searchJson.people, role);
   if (!candidate) return { available: true, contact: null, reason: 'no_match' };
 
@@ -125,7 +130,12 @@ export async function lookupContact({ company, domain, role, apiKey, fetchImpl =
     return { available: true, contact: null, reason: `enrich_error_${matchRes.status}` };
   }
 
-  const contact = parseEnrichedContact(await matchRes.json());
+  let contact;
+  try {
+    contact = parseEnrichedContact(await matchRes.json());
+  } catch {
+    return { available: true, contact: null, reason: 'invalid_response' };
+  }
   return { available: true, contact };
 }
 
