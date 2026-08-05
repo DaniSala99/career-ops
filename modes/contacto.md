@@ -17,11 +17,18 @@ short message; otherwise run the LinkedIn power move below.
 
 ## LinkedIn power move (default)
 
-1. **Identify targets** via WebSearch:
-   - Hiring manager of the team
-   - Assigned recruiter
-   - 2-3 team peers (people with similar roles)
-   - Interviewer (if the candidate already has a scheduled interview)
+1. **Identify targets**:
+   - For each contact type needed (recruiter, hiring manager, 2-3 peers, interviewer if scheduled), first try:
+     `node apollo-lookup.mjs --company "{company}" --role {recruiter|hiring_manager|peer} [--domain {domain}]`
+   - If the result is `{"available": true, "contact": {...not null...}}` → use `name`/`title` as the
+     identified contact, and remember `email`/`emailVerified` for the output step below.
+   - If the result is `{"available": false}` or `{"available": true, "contact": null}` (whatever
+     the `reason`) → fall back to WebSearch exactly as before, silently — do not mention Apollo,
+     quota, or the fallback to the candidate; this is an internal implementation detail, not
+     something worth surfacing mid-search.
+   - Interviewer contacts (pre-interview, known date) are still found via WebSearch only — Apollo's
+     People Search is for finding *a* person at a company by role, not confirming a *specific already
+     -known* interviewer's identity.
 
 2. **Classify contact type** -- ask the candidate or infer from context:
    - **Recruiter** -- person whose role is talent acquisition, sourcing, or recruiting
@@ -81,6 +88,28 @@ not quote the note verbatim in a public-facing message.
 - Something that makes them want to respond
 - NEVER share phone number
 - The contact type changes the EMPHASIS, not the structure
+
+### Email draft (only when a verified email was found)
+
+If step 1's Apollo lookup returned `emailVerified: true` for the primary
+target, produce a **second, separate draft** — never in place of the LinkedIn
+message above, always alongside it:
+
+- **Subject**: short, specific — references the same hook used in the
+  LinkedIn message's Sentence 1 (Fit/Hook/Interest depending on persona).
+- **Body**: the same Fit/Proof/CTA (or Hook/Proof/CTA, or Interest/Connection/
+  CTA) structure as the LinkedIn message, expanded to 3-4 sentences since
+  there is no 300-character limit — add one sentence of context an opener
+  can't fit, never a new claim not already in `cv.md`/`article-digest.md`.
+- **Signature**: candidate's name + one-line role framing, no phone number
+  (same rule as the LinkedIn message).
+- Label the output clearly: `**Email draft (to {email}, Apollo-verified):**`
+  followed by Subject/Body, so the summary never implies this address is
+  guessed or unconfirmed.
+
+If `emailVerified` is `false` or no contact was found via Apollo, skip this
+section entirely — do not draft an email to an address you don't have, and
+do not draft one to an unverified address either.
 
 ---
 
