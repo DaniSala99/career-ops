@@ -37,7 +37,10 @@ export function normalizeListing(raw, entry, providerId) {
   };
 }
 
-async function mapWithConcurrency(items, limit, fn) {
+// Exported so run-scan-ats-full.mjs (the reverse-ATS discovery walk) can
+// reuse the same worker-pool algorithm instead of redefining a near-duplicate
+// — same reasoning as normalizeListing's export above.
+export async function mapWithConcurrency(items, limit, fn) {
   const results = new Array(items.length);
   let next = 0;
   async function worker() {

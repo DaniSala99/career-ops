@@ -1,7 +1,7 @@
 import { SOURCES, loadCompanyList, classifyPostingDate, sampleCompanies } from '../../../../scan-ats-full.mjs';
 import { makeHttpCtx } from '../../../../providers/_http.mjs';
 import { upsertJob } from './jobs-repo.mjs';
-import { normalizeListing } from './run-scan.mjs';
+import { normalizeListing, mapWithConcurrency } from './run-scan.mjs';
 import { config } from '../../config.mjs';
 
 // Same courtesy throttle value as run-scan.mjs's PER_PROVIDER_CONCURRENCY —
@@ -13,17 +13,6 @@ import { config } from '../../config.mjs';
 // against each other.
 const PER_PROVIDER_CONCURRENCY = 3;
 
-async function mapWithConcurrency(items, limit, fn) {
-  let next = 0;
-  async function worker() {
-    while (next < items.length) {
-      const i = next++;
-      await fn(items[i]);
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-}
-
 /**
  * Walks every company on Greenhouse/Lever/Ashby/Workday's public directories
  * (scan-ats-full.mjs's SOURCES, company lists cached 24h) and upserts every
@@ -34,6 +23,11 @@ async function mapWithConcurrency(items, limit, fn) {
  * per-user search_profiles matching — modules/pipeline/candidates.mjs,
  * unchanged by this function — produces the identical end result without
  * needing anything new here).
+ *
+ * Isolation: nothing inside a provider's walk is allowed to propagate up and
+ * abort the other providers' (or other companies') work — a dataset load
+ * failure, a company's fetch failure, and a single job's upsert failure are
+ * each caught at their own level, counted/logged, and the walk continues.
  *
  * @param {{sinceDays?: number, limit?: number, providers?: string[]}} [opts]
  *   sinceDays: recency cutoff, defaults to config.pipeline.reverseAtsScanSinceDays.
@@ -66,7 +60,21 @@ export async function runReverseAtsScan(opts = {}) {
   await Promise.all(providerIds.map(async (providerId) => {
     const source = SOURCES[providerId];
     if (!source) return; // unknown id in opts.providers — silently skipped, same as scan-ats-full.mjs's own validation would catch at the CLI layer
-    const { list, status } = await loadCompanyList(providerId, source.dataset);
+
+    // loadCompanyList already swallows its own network failures internally
+    // (falls back to a stale cache, then to an empty list — see its own
+    // 'ok'|'stale'|'empty' status contract) but is not otherwise guaranteed
+    // never to throw (e.g. a cache-directory I/O error). One provider's
+    // dataset load blowing up must not abort the other three providers'
+    // walks, which run in parallel via this same Promise.all.
+    let list, status;
+    try {
+      ({ list, status } = await loadCompanyList(providerId, source.dataset));
+    } catch (err) {
+      summary.datasetStatus[providerId] = 'error';
+      summary.errors.push({ provider: providerId, company: '(dataset load)', error: err.message });
+      return;
+    }
     summary.datasetStatus[providerId] = status;
     const capped = opts.limit ? sampleCompanies(list, opts.limit) : list;
     const entries = capped.map(source.toEntry).filter(Boolean);
@@ -87,8 +95,15 @@ export async function runReverseAtsScan(opts = {}) {
         const dateClass = classifyPostingDate(raw, cutoff);
         if (dateClass === 'stale') { summary.droppedStale += 1; continue; }
         if (dateClass === 'undated') { summary.droppedUndated += 1; continue; }
-        await upsertJob(normalizeListing(raw, entry, providerId));
-        summary.jobsUpserted += 1;
+        // A single job's write failure (e.g. a transient Postgres blip) must
+        // not abort the rest of this company's jobs, let alone the rest of
+        // the provider's companies or the other three providers' walks.
+        try {
+          await upsertJob(normalizeListing(raw, entry, providerId));
+          summary.jobsUpserted += 1;
+        } catch (err) {
+          summary.errors.push({ provider: providerId, company: entry.name, error: `upsert failed for ${raw.url}: ${err.message}` });
+        }
       }
     });
   }));
