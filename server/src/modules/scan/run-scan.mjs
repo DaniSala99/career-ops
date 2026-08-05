@@ -19,7 +19,11 @@ import { upsertJob } from './jobs-repo.mjs';
 // each bucket internally capped at PER_PROVIDER_CONCURRENCY.
 const PER_PROVIDER_CONCURRENCY = 3;
 
-function normalizeListing(raw, entry, providerId) {
+// Exported so run-scan-ats-full.mjs (the reverse-ATS discovery walk) can
+// produce jobs in the exact same shape without redefining this mapping —
+// both scan mechanisms write into the same `jobs` table and must agree on
+// how a provider's raw listing becomes a row.
+export function normalizeListing(raw, entry, providerId) {
   return {
     fingerprint: fingerprintText(raw.description || ''),
     provider: providerId,
