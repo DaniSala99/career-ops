@@ -36,6 +36,11 @@ const schema = z.object({
   AUTH_CROSS_ORIGIN_COOKIES: z.coerce.boolean().default(false),
 
   SCAN_CRON: z.string().default('0 6 * * *'), // daily 06:00 UTC
+  // An hour after SCAN_CRON's default so the two global scans don't compete
+  // for DB/network resources in the same window — see
+  // docs/superpowers/specs/2026-08-05-reverse-ats-scan-integration-design.md.
+  REVERSE_ATS_SCAN_CRON: z.string().default('0 7 * * *'),
+  REVERSE_ATS_SCAN_SINCE_DAYS: z.coerce.number().int().positive().default(3),
   CANDIDATE_WINDOW_DAYS: z.coerce.number().int().positive().default(14),
   PRESCORE_MIN_MATCH_RATIO: z.coerce.number().min(0).max(1).default(0.2),
   DAILY_BUDGET_USD_ECONOMY: z.coerce.number().min(0).default(1),
@@ -100,6 +105,8 @@ export const config = {
 
   pipeline: {
     scanCron: parsed.data.SCAN_CRON,
+    reverseAtsScanCron: parsed.data.REVERSE_ATS_SCAN_CRON,
+    reverseAtsScanSinceDays: parsed.data.REVERSE_ATS_SCAN_SINCE_DAYS,
     candidateWindowDays: parsed.data.CANDIDATE_WINDOW_DAYS,
     prescoreMinMatchRatio: parsed.data.PRESCORE_MIN_MATCH_RATIO,
     dailyBudgetUsd: {
