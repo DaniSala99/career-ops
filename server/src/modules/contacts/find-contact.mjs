@@ -6,6 +6,7 @@ import { checkNoFabrication } from '../tailor/guardrail.mjs';
 import { getDecryptedApolloKey, saveContactLookup } from './repo.mjs';
 import { lookupContact } from './apollo-client.mjs';
 import { buildContactDraftPrompt } from './contact-draft-prompt.mjs';
+import { getCanonicalDocument, CanonicalDocumentNotFoundError } from '../tailor/documents-repo.mjs';
 
 export class ApplicationNotFoundError extends Error {
   constructor() {
@@ -42,13 +43,50 @@ export async function findContactForApplication(userId, applicationId) {
         jdText: job.descriptionRaw ?? '', evaluationReportMarkdown: evaluation.reportMarkdown,
       });
       const result = await callModel({ userId, systemPrompt: prompt.systemPrompt, userMessage: prompt.userMessage, tier: 'economy' });
-      const parsed = JSON.parse(result.text);
 
-      const jdSkills = extractJdSkills(job.descriptionRaw ?? '');
-      const gapSkills = classifySkillGaps(jdSkills, evaluation.reportMarkdown).gap;
-      const combined = `${parsed.linkedinMessage}\n${parsed.emailSubject}\n${parsed.emailBody}`;
-      const guard = checkNoFabrication(combined, gapSkills);
-      drafts = guard.ok ? parsed : null;
+      // Guardrail source: the canonical CV, NOT the evaluation report — the
+      // report's own prose (e.g. "Gaps: ... Quicksight — listed as
+      // preferred, not required...") would make plain text-presence
+      // matching wrongly classify a gap skill as existing/supportedByResume
+      // just because the word appears in a "this is missing" sentence,
+      // voiding the guardrail for exactly the highest-risk skills. Same
+      // pattern as run-cover-letter-tailor.mjs's guardrail source — degrades
+      // gracefully when no CV has been uploaded yet, or the canonical CV is
+      // a PDF-as-is with no extractable text (content: null). The
+      // evaluation report itself stays the only source of prose material
+      // for the drafts (buildContactDraftPrompt above) — only the
+      // guardrail's skill-gap classification input changes here.
+      let gapSkills = [];
+      try {
+        const canonicalCv = await getCanonicalDocument(userId, 'cv');
+        if (canonicalCv.content) {
+          const jdSkills = extractJdSkills(job.descriptionRaw ?? '');
+          gapSkills = classifySkillGaps(jdSkills, canonicalCv.content).gap;
+        }
+      } catch (err) {
+        if (!(err instanceof CanonicalDocumentNotFoundError)) throw err;
+      }
+
+      // A parse failure here must not lose an already-found, credit-
+      // consuming Apollo contact — degrade to drafts: null (still persisted
+      // and returned by saveContactLookup below) instead of throwing out of
+      // the whole function. Same code-fence-stripping convention as
+      // run-cv-tailor.mjs/run-cover-letter-tailor.mjs's parsePatches.
+      let parsed = null;
+      try {
+        const cleaned = result.text.trim().replace(/^```(?:json)?\n?/i, '').replace(/```\s*$/, '').trim();
+        parsed = JSON.parse(cleaned);
+      } catch {
+        parsed = null;
+      }
+
+      if (parsed) {
+        const combined = `${parsed.linkedinMessage}\n${parsed.emailSubject}\n${parsed.emailBody}`;
+        const guard = checkNoFabrication(combined, gapSkills);
+        drafts = guard.ok ? parsed : null;
+      } else {
+        drafts = null;
+      }
     }
   }
 
