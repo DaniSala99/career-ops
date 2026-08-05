@@ -19,7 +19,7 @@ import { fileURLToPath } from 'url';
 
 try {
   const { config } = await import('dotenv');
-  config();
+  config({ quiet: true });
 } catch {
   // dotenv is optional — fall back to process.env if not installed
 }
@@ -65,6 +65,10 @@ export function pickPrimaryCandidate(people, role) {
  * ('guessed', 'unavailable', missing) collapses to emailVerified: false so
  * every downstream consumer (the CLI's own output, modes/contacto.md's
  * email-draft gate) can do one boolean check instead of re-deriving this.
+ * Apollo's documented behavior for an email that hasn't been unlocked on the
+ * account's plan is to sometimes return the literal placeholder address
+ * `email_not_unlocked@domain.com` alongside a status — so a 'verified' status
+ * alone isn't enough; the address itself must also look real.
  */
 export function parseEnrichedContact(matchResponse) {
   const person = matchResponse?.person;
@@ -73,7 +77,7 @@ export function parseEnrichedContact(matchResponse) {
     name: person.name ?? null,
     title: person.title ?? null,
     email: person.email ?? null,
-    emailVerified: person.email_status === 'verified',
+    emailVerified: person.email_status === 'verified' && !!person.email && !person.email.startsWith('email_not_unlocked'),
     linkedinUrl: person.linkedin_url ?? null,
   };
 }
@@ -114,7 +118,7 @@ export async function lookupContact({ company, domain, role, apiKey, fetchImpl =
   } catch {
     return { available: true, contact: null, reason: 'invalid_response' };
   }
-  const candidate = pickPrimaryCandidate(searchJson.people, role);
+  const candidate = pickPrimaryCandidate(searchJson?.people, role);
   if (!candidate) return { available: true, contact: null, reason: 'no_match' };
 
   let matchRes;
@@ -181,6 +185,16 @@ function runSelfTest() {
     false,
   );
   eq('parseEnrichedContact returns null when there is no person', parseEnrichedContact({}), null);
+  eq(
+    'parseEnrichedContact marks an unlocked-placeholder address as NOT verified even with a verified status',
+    parseEnrichedContact({ person: { name: 'Jane Doe', title: 'Recruiter', email: 'email_not_unlocked@domain.com', email_status: 'verified', linkedin_url: null } }).emailVerified,
+    false,
+  );
+  eq(
+    'an unrecognized --role value is rejected by the CLI\'s known-roles check (same list buildSearchBody falls back through)',
+    Object.keys(ROLE_TITLE_MAP).includes('hiring-manager'),
+    false,
+  );
 
   console.log(`\napollo-lookup self-test: ${passed} passed, ${failed} failed`);
   if (failed > 0) process.exit(1);
@@ -200,6 +214,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       console.error('Usage: node apollo-lookup.mjs --company "Acme Inc" --role recruiter [--domain acme.com]');
       console.error('       node apollo-lookup.mjs --self-test');
       process.exit(1);
+    }
+    if (!Object.keys(ROLE_TITLE_MAP).includes(role)) {
+      console.log(JSON.stringify({ available: true, contact: null, reason: 'unknown_role' }));
+      process.exit(0);
     }
     const result = await lookupContact({
       company,

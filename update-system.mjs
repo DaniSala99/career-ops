@@ -162,6 +162,7 @@ const SYSTEM_PATHS = [
   'scan-ats-full.mjs',
   'match-star.mjs',
   'jd-skill-gap.mjs',
+  'apollo-lookup.mjs',
   'prepare-application.mjs',
   'providers/',
   'seeds/',

@@ -20,6 +20,13 @@ short message; otherwise run the LinkedIn power move below.
 1. **Identify targets**:
    - For each contact type needed (recruiter, hiring manager, 2-3 peers), first try:
      `node apollo-lookup.mjs --company "{company}" --role {recruiter|hiring_manager|peer} [--domain {domain}]`
+   - **Apollo is tried at most ONCE per role, per run.** The script has no pagination or
+     state — `--role peer` always returns the same single best-ranked match on every call,
+     so calling it a second or third time for additional peers just re-spends an Apollo
+     enrichment credit on the identical person. When 2-3 peer contacts are needed, only the
+     *first* peer contact goes through `apollo-lookup.mjs --role peer`; any additional peer
+     contacts go straight to WebSearch (the existing fallback path below) — never a repeat
+     Apollo call for the same role.
    - If the result is `{"available": true, "contact": {...not null...}}` → use `name`/`title` as the
      identified contact, and remember `email`/`emailVerified` for the output step below.
    - If the result is `{"available": false}` or `{"available": true, "contact": null}` (whatever
