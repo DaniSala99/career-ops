@@ -1,6 +1,6 @@
 import { and, desc, eq, lte, sql } from 'drizzle-orm';
 import { db } from '../../db/client.mjs';
-import { applications, jobs, applyAnalyses } from '../../db/schema.mjs';
+import { applications, jobs, applyAnalyses, contactLookups } from '../../db/schema.mjs';
 
 // A light projection of apply_analyses (Fase 5) for the tracker list/detail
 // views — just the verdict, not the full formInventory JSON blob (that stays
@@ -12,6 +12,20 @@ const applyAnalysisProjection = {
   atsVendor: applyAnalyses.atsVendor,
   hasCaptcha: applyAnalyses.hasCaptcha,
   requiresLogin: applyAnalyses.requiresLogin,
+};
+
+// Mirrors applyAnalysisProjection above — same LEFT JOIN reasoning: most
+// applications have no contact lookup yet (it's only triggered by the
+// explicit "Trova contatto" button), so this is null, not missing.
+const contactProjection = {
+  name: contactLookups.name,
+  title: contactLookups.title,
+  email: contactLookups.email,
+  emailVerified: contactLookups.emailVerified,
+  linkedinUrl: contactLookups.linkedinUrl,
+  draftLinkedinMessage: contactLookups.draftLinkedinMessage,
+  draftEmailSubject: contactLookups.draftEmailSubject,
+  draftEmailBody: contactLookups.draftEmailBody,
 };
 
 // Scoping every read/write to (id AND userId) together — same pattern as
@@ -34,10 +48,11 @@ export async function getApplication(userId, id) {
  */
 export async function getApplicationWithJob(userId, id) {
   const [row] = await db
-    .select({ application: applications, job: jobs, applyAnalysis: applyAnalysisProjection })
+    .select({ application: applications, job: jobs, applyAnalysis: applyAnalysisProjection, contact: contactProjection })
     .from(applications)
     .innerJoin(jobs, eq(applications.jobId, jobs.id))
     .leftJoin(applyAnalyses, eq(applyAnalyses.jobId, jobs.id))
+    .leftJoin(contactLookups, eq(contactLookups.applicationId, applications.id))
     .where(and(eq(applications.id, id), eq(applications.userId, userId)))
     .limit(1);
   if (!row) return null;
@@ -45,6 +60,7 @@ export async function getApplicationWithJob(userId, id) {
   // projection, every field null — collapse that to a plain `null` so the
   // caller can do a simple truthy check instead of "is every field null".
   if (row.applyAnalysis && row.applyAnalysis.mode === null) row.applyAnalysis = null;
+  if (row.contact && row.contact.name === null) row.contact = null;
   return row;
 }
 
@@ -123,16 +139,18 @@ export async function listApplicationsWithJobs(userId, { status } = {}) {
   if (status) conditions.push(eq(applications.status, status));
 
   const rows = await db
-    .select({ application: applications, job: jobs, applyAnalysis: applyAnalysisProjection })
+    .select({ application: applications, job: jobs, applyAnalysis: applyAnalysisProjection, contact: contactProjection })
     .from(applications)
     .innerJoin(jobs, eq(applications.jobId, jobs.id))
     .leftJoin(applyAnalyses, eq(applyAnalyses.jobId, jobs.id))
+    .leftJoin(contactLookups, eq(contactLookups.applicationId, applications.id))
     .where(and(...conditions))
     .orderBy(desc(applications.updatedAt));
 
   // See getApplicationWithJob's comment — collapse an all-null LEFT JOIN miss to `null`.
   for (const row of rows) {
     if (row.applyAnalysis && row.applyAnalysis.mode === null) row.applyAnalysis = null;
+    if (row.contact && row.contact.name === null) row.contact = null;
   }
   return rows;
 }
