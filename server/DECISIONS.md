@@ -714,6 +714,86 @@ verifica end-to-end reale di ciascuna (documentata sopra nelle rispettive sezion
 a PRIMA del merge, contro l'architettura da-zero ora rimossa — da rifare in una sessione futura con
 credenziali reali.
 
+## D15 — Fase 6, terza forma di upload: zip di progetto + PDF-as-is per la cover letter
+
+**Contesto:** D8 aveva chiuso Fase 6 con due gap espliciti lasciati aperti: il CV/cover letter
+caricati come `.tex` "nudo" non possono portare asset fratelli (`\includegraphics`, una classe
+`.cls` custom, font), e la cover letter non aveva un equivalente del percorso PDF-as-is del CV
+(roadmap Fase 6.3 path (a)). Un piano scritto esplicitamente per questo
+(`docs/superpowers/plans/2026-08-04-document-upload-zip-pdf.md`, eseguito via
+`superpowers:subagent-driven-development`, 8 task) ha chiuso entrambi in una sessione, seguito da
+una revisione finale che ha trovato 2 problemi di sicurezza/robustezza sistemati subito e 2 gap di
+verifica/documentazione lasciati aperti — chiusi in una sessione successiva (questa nota).
+
+**Decisione:** uno zip è trattato come una **terza forma di popolare le stesse due strutture di
+storage già esistenti e già verificate** (D8/D7) — non una terza feature parallela. Per il CV:
+stesso `documents.content` a colonna singola più (novità) una directory di asset fratelli
+(`documents.fileUrl`), lo stesso schema già usato dalla cover letter. Per la cover letter: stessa
+directory-bundle di sempre. Un helper condiviso (`lib/zip-extract.mjs`'s `extractZipEntries`)
+produce la stessa forma `{name, buffer}[]` che i gestori multipart esistenti già costruiscono da
+campi separati — nessuna libreria di zip esisteva già nel repo, aggiunta `adm-zip` (lettura
+sincrona in memoria, sufficiente per un progetto LaTeX di poche decine di file). Nessuna nuova
+tabella; nessuna modifica a `cvFormatEnum` (già condiviso tra `cv`/`cover_letter` da D8).
+
+**Compilazione con asset fratelli:** quando il canonico CV viene da uno zip
+(`canonical.fileUrl` valorizzato), `tailorCvForApplication` copia gli asset fratelli in una nuova
+directory per-application accanto al `cv.tex` patchato e compila lì sul posto
+(`compileCvBundleAndStore`) — nessun round-trip per una directory temporanea, a differenza del
+percorso plain-`.tex` (`compileTexAndStore`, invariato, ancora basato su `mkdtemp`): gli asset già
+vivono accanto al file e `generate-latex.mjs` esegue il motore con `cwd` = la directory del `.tex`,
+quindi i riferimenti relativi si risolvono da soli.
+
+**UI (`swipe-web/`):** per **richiesta esplicita dell'utente**, la superficie di upload plain-`.tex`
+è stata **rimossa da Impostazioni** nella stessa sessione — solo "zip" o "PDF" restano offerti come
+sorgenti del documento canonico. Le route backend per l'upload plain restano intatte (uso
+API/script), solo l'interfaccia è cambiata. Vedi `swipe-web/README.md` per il dettaglio completo,
+incluso un bug reale trovato e corretto (asimmetria nello state-clearing tra i 6 controlli di
+upload) e il fix del passthrough `tailored`/`reason` per la cover letter.
+
+**Guardrail di sicurezza trovati mancanti dalla revisione finale, corretti nella stessa sessione
+originale (non rimandati):**
+1. `extractZipEntries` non aveva un tetto sulla dimensione totale non-compressa/numero di voci — uno
+   zip ben sotto il limite multipart di 5MB può dichiarare una dimensione non-compressa
+   sproporzionata (verificato con 60KB → 60MB dichiarati), un vettore reale di OOM sul processo
+   Fastify condiviso da un singolo utente autenticato. Corretto con un tetto di 50MB/200 voci
+   controllato **prima** di chiamare mai `entry.getData()` (`ZipTooLargeError`, `422`).
+2. Il `413` reale di `@fastify/multipart` (file oltre 5MB) veniva inghiottito dal fallback generico
+   `500` del modulo tailor — ora passato attraverso con status/messaggio reali.
+
+**Trovato durante la verifica finale di questa nota (2026-08-05), non nel codice del piano ma nel
+dispatcher multi-LLM D13:** un bug reale in `modules/llm/resolve.mjs` — `DEFAULT_MODELS.anthropic_hosted`
+leggeva `config.llm.economyModel`/`premiumModel`, due campi che **cambiavano ancora in base al
+vecchio env var `LLM_PROVIDER`** (residuo pre-D13, mai rimosso quando D13 ha introdotto la scelta
+provider per-utente). Con `LLM_PROVIDER=gemini` impostato (l'opzione D10 per test locali gratuiti),
+ogni utente `anthropic_hosted` — il default per chiunque non abbia fatto BYOK — riceveva
+silenziosamente un nome-modello Gemini per una chiamata realmente diretta ad Anthropic, che in
+produzione avrebbe dato un `400` invece di un tailoring riuscito. Scoperto verificando dal vivo la
+compilazione con asset fratelli (Task 3 del piano, mai portata a un successo reale nella sessione
+originale — si era fermata due volte su un fixture di test troppo minimale): il primo giro ha
+prodotto `model: "gemini-flash-latest"` nonostante l'utente di sviluppo sia `anthropic_hosted`.
+Corretto rimuovendo interamente `LLM_PROVIDER`/`config.llm.provider`/il toggle da `config.mjs`
+(nessun altro consumer nel repo, confermato via grep), sostituito con campi fissi mai scambiati
+(`anthropicEconomyModel`/`anthropicPremiumModel`). `GEMINI_API_KEY`/`GEMINI_MODEL_ECONOMY`/`PREMIUM`
+a livello di `.env` erano già morti allo stesso modo (Gemini è solo BYOK per-utente da D13, mai un
+env var server-wide) e rimossi insieme al resto. Vedi `server/README.md`'s `modules/tailor` per il
+dettaglio di verifica completo (prima/dopo il fix, stesso scenario).
+
+**Verificato dal vivo in questa sessione — la compilazione con asset fratelli, mai riuscita
+davvero nella sessione originale del piano:** un vero zip costruito dal fixture
+`examples/latex-tex/resume-subheading.tex` (già usato dai test `latex-tex` della CLI, quindi
+genuinamente compilabile — non un fixture minimale scritto ad hoc) più un asset fratello fittizio,
+caricato, tailorizzato (SDK Anthropic monkey-patchato, stessa tecnica del retry-loop budget)
+contro un'application reale con JD reale → `compile.compiled: true`, un vero PDF a 1 pagina
+(confermato via `pdfinfo`), asset fratello confermato presente nella directory per-application
+risultante insieme al `cv.tex` patchato. **Trovato nello stesso giro, non corretto (basso impatto,
+rimandato):** il conteggio pagine (`report.pdf.pageCount`) risulta sempre `0` quando il motore è
+`tectonic` — il parsing del log cerca una riga solo `pdflatex` emette, e il fallback a scansione
+byte del PDF non vede i marcatori `/Type /Page` perché l'output di `tectonic` li comprime in
+object stream (`ObjStm`, confermato con `strings`). Non affligge il length-gate della cover letter
+(meccanismo indipendente, `check-letter-length.mjs`) e `pageCount` non è mai mostrato nel
+frontend — solo un campo informativo API oggi silenziosamente sbagliato. Dettaglio completo in
+`server/README.md`.
+
 ## Decisioni rimandate — stato
 
 Le tre righe di questa tabella (scritta prima di iniziare a scrivere codice) sono ora tutte

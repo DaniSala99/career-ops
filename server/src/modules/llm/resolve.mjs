@@ -8,8 +8,8 @@ import { getUserLlmProvider, getDecryptedCredential } from './repo.mjs';
 // two are current (as of this project's cutoff) fast/capable pairs for
 // their respective providers.
 const DEFAULT_MODELS = {
-  anthropic_hosted: { economy: config.llm.economyModel, premium: config.llm.premiumModel },
-  anthropic: { economy: config.llm.economyModel, premium: config.llm.premiumModel },
+  anthropic_hosted: { economy: config.llm.anthropicEconomyModel, premium: config.llm.anthropicPremiumModel },
+  anthropic: { economy: config.llm.anthropicEconomyModel, premium: config.llm.anthropicPremiumModel },
   // 'gemini-2.5-flash'/'-pro' were the defaults here until this was verified
   // live against a real, newly-issued Gemini API key (2026-08-03): Google
   // now rejects both with a 404 ("no longer available to new users"), even

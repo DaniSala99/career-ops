@@ -1076,6 +1076,90 @@ curl -b session.txt -X POST http://localhost:3000/tailor/<applicationId>/cv
   ripuliti dal database al termine, ripristinando il CV `.tex` esistente dell'utente di sviluppo
   come canonico più recente.
 
+#### CV — zip upload (progetto LaTeX completo con asset)
+
+Chiude un gap esplicito lasciato aperto da D8: il singolo file `.tex` semplice non porta con sé
+`\includegraphics`/una classe `.cls` custom/font — un CV reale spesso li ha. `POST
+/cv/upload-zip` accetta uno zip dell'intero progetto LaTeX dell'utente: **esattamente un** file
+`.tex` (diventa la sorgente tailorizzabile, stessa validazione `detectFamily` di sempre) più
+qualsiasi altro file, salvato come asset fratello nella stessa directory canonica
+(`server/storage/<userId>/canonical/cv/<docId>/`). L'estrazione è centralizzata in un helper
+condiviso, `lib/zip-extract.mjs`'s `extractZipEntries` (usato anche dai due upload zip della
+cover letter sotto): appiattisce ogni path annidato al solo basename (stesso comportamento di
+`saveDirectoryFiles`), scarta le voci-spazzatura reali (`__MACOSX/`, `.DS_Store`) e rifiuta con un
+errore chiaro (`DuplicateFilenameInZipError`) se l'appiattimento fa collidere due voci diverse
+sullo stesso nome — mai una sovrascrittura silenziosa di un file che l'utente ha caricato.
+
+**Tailoring da un canonico-zip** (`tailorCvForApplication`): se `canonical.fileUrl` è valorizzato
+(canonico da zip, non dal plain-`.tex`), gli asset fratelli vengono copiati (`copyDirectoryFiles`,
+tutto tranne `cv.tex`) in una nuova directory per-application insieme al `cv.tex` patchato, poi
+compilati sul posto (`compileCvBundleAndStore`) — nessun round-trip per una directory temporanea
+come fa invece `compileTexAndStore` per il percorso plain-`.tex`, perché gli asset già vivono
+accanto al file e `generate-latex.mjs` esegue il motore LaTeX con `cwd` = la directory del `.tex`,
+quindi i riferimenti relativi si risolvono da soli, senza riscrittura di path. Il percorso
+plain-`.tex` pre-esistente (`canonical.fileUrl` nullo) resta byte-per-byte invariato — stessa
+funzione `compileTexAndStore`, stesso meccanismo `mkdtemp`.
+
+```bash
+curl -b session.txt -X POST http://localhost:3000/tailor/cv/upload-zip -F "file=@cv-project.zip"
+# {"document": {...}, "family": "resumeSubheading", "slotCount": N, "assetCount": N}
+```
+
+**Verificato dal vivo in questa sessione, con una compilazione riuscita reale (non solo fino al
+tentativo)** — chiudendo l'ultimo gap esplicito lasciato aperto dal piano d'implementazione
+originale (`docs/superpowers/plans/2026-08-04-document-upload-zip-pdf.md`, la cui verifica si era
+fermata due volte su un fallimento onesto di `tectonic` per via di un fixture di test troppo
+minimale, mai su un vero CV compilabile): uno zip reale costruito dal fixture
+`examples/latex-tex/resume-subheading.tex` (lo stesso usato dai test `latex-tex` della CLI) più un
+asset fratello fittizio, caricato via `POST /cv/upload-zip` reale (`assetCount: 1` confermato),
+tailorizzato con l'SDK Anthropic monkey-patchato (stessa tecnica già usata per il retry-loop del
+budget sopra — necessaria perché l'oggetto sotto test, la compilazione con asset, sta a valle della
+chiamata LLM) contro un'application tracciata reale con una JD reale (Qonto, 7954 caratteri) →
+`compile.compiled: true`, un vero PDF a 1 pagina prodotto da `tectonic` (confermato sia dal PDF
+stesso via `pdfinfo` sia byte-per-byte, `%PDF-1.5`), e la directory per-application risultante
+contiene sia il `cv.tex` patchato sia l'asset fratello copiato — prova diretta che
+`copyDirectoryFiles` ha funzionato, non solo che la compilazione non ha fallito per un motivo non
+correlato. Documenti di test ripuliti da Postgres e dal filesystem al termine, canonico ripristinato
+al `.tex` originale dell'utente di sviluppo.
+
+**Un bug reale scoperto proprio in questa verifica, non nel codice di questo plan ma in
+`modules/llm`'s dispatcher (D13):** il primo giro di verifica ha prodotto `model:
+"gemini-flash-latest"` nella risposta nonostante l'utente di sviluppo sia `anthropic_hosted` e la
+chiamata sia realmente arrivata a `api.anthropic.com` — un nome di modello Gemini passato all'API
+Anthropic, che in produzione avrebbe dato un `400` reale invece di un tailoring riuscito.
+Causa: `modules/llm/resolve.mjs`'s `DEFAULT_MODELS.anthropic_hosted` leggeva
+`config.llm.economyModel`/`premiumModel`, due campi pre-D13 che **cambiano ancora in base al
+vecchio env var `LLM_PROVIDER`** (`'anthropic'|'gemini'`, un residuo dell'epoca D10 in cui il
+provider era una scelta a livello di deployment, non per-utente) — con `LLM_PROVIDER=gemini`
+impostato in `.env` (l'opzione D10 per test locali gratuiti, ancora presente in questo ambiente),
+ogni utente `anthropic_hosted` riceveva silenziosamente un nome-modello Gemini per una chiamata
+Anthropic vera. Nessun altro punto del dispatcher usava quei due campi come default per
+`anthropic_hosted`/`anthropic` — confermato via grep su tutto `src/`. Corretto rimuovendo
+`LLM_PROVIDER`/`config.llm.provider`/il toggle da `config.mjs`, e aggiungendo campi fissi e mai
+scambiati (`config.llm.anthropicEconomyModel`/`anthropicPremiumModel`, letti direttamente da
+`ANTHROPIC_MODEL_ECONOMY`/`PREMIUM`) che `resolve.mjs` ora usa al loro posto. Riverificato dopo il
+fix: stesso scenario, `model: "claude-sonnet-5"` corretto, `costUsd: 0.0022` (prima era `0`, perché
+la tabella prezzi non riconosceva il nome-modello sbagliato). `GEMINI_API_KEY`/
+`GEMINI_MODEL_ECONOMY`/`PREMIUM` a livello di `.env` erano già morti allo stesso modo (mai letti da
+nessuna parte — Gemini è solo BYOK per-utente da D13, non un env var server-wide) e sono stati
+rimossi dallo schema insieme al resto; `.env.example` e il commento in `.env` di questo ambiente
+sono stati corretti per non descrivere più un comportamento che non esiste più.
+
+**Un secondo problema, minore, notato ma non corretto (fuori scope per questa sessione):**
+`generate-latex.mjs`'s conteggio pagine (`report.pdf.pageCount`) risulta sempre `0` quando il
+motore è `tectonic` (il preferito di default) — confermato sul PDF reale sopra via `pdfinfo`
+(1 pagina vera) contro il campo dell'app (`0`). Causa: il parsing primario cerca la riga di log
+`"Output written on ... (N page..."` che solo `pdflatex`/`pdftex` emettono, mai `tectonic`; il
+fallback via scansione byte del PDF cerca marcatori `/Type /Page` in chiaro, ma l'output di
+`tectonic` (via `xdvipdfmx`) usa cross-reference/object stream compressi (`ObjStm`, confermato con
+`strings` sul PDF reale) dove quei marcatori non sono visibili come testo semplice — quindi il
+fallback trova sempre zero corrispondenze. **Non è lo stesso codice del length-gate della cover
+letter** (`check-letter-length.mjs`, sotto — un meccanismo indipendente, non affetto), e
+`pageCount` non è mai mostrato nel frontend (`swipe-web/`) né usato per una decisione logica —
+solo un campo informativo nella risposta API, oggi silenziosamente sbagliato invece che mancante.
+Da correggere in una sessione futura (es. leggendo il conteggio pagine dal PDF stesso via una
+libreria che capisce gli object stream compressi, invece di un regex sui byte grezzi).
+
 #### Cover letter (`run-cover-letter-tailor.mjs`)
 
 **Upload** (`uploadCanonicalCoverLetter`): richiede i tre file a nome fisso `main.tex`/`info.tex`/
@@ -1111,6 +1195,82 @@ curl -b session.txt -X POST http://localhost:3000/tailor/cover-letter/upload \
 curl -b session.txt -X POST http://localhost:3000/tailor/<applicationId>/cover-letter
 # {"document": {...}, "infoFieldsPatched": N, "bodyPatched": true, "compile": {"compiled": bool, "lengthGate": {...}}}
 ```
+
+#### Cover letter — zip upload + PDF-as-is
+
+Stesse due estensioni della CV sopra, applicate al bundle a 3 file. `POST /cover-letter/upload-zip`
+(`uploadCanonicalCoverLetterZip`) è un **wrapper sottile**: estrae lo zip con lo stesso
+`extractZipEntries` condiviso, poi passa i file risultanti alla validazione/storage già esistente
+di `uploadCanonicalCoverLetter` invariata — nessuna logica duplicata, `422` con lo stesso messaggio
+("cover-letter bundle must include main.tex, info.tex, body.tex — missing: ...") se manca uno dei
+tre file richiesti, zip o non zip.
+
+`POST /cover-letter/upload-pdf` (`uploadCanonicalCoverLetterPdf`) mirror esatto della CV's
+`uploadCanonicalCvPdf` — stesso controllo economico sul magic byte `%PDF-`, stesso principio
+"mai un successo finto". `CANONICAL_FORMATS_BY_KIND.cover_letter` ora include `pdf_uploaded`
+accanto a `latex` (nessuna migration necessaria: `documents.format` usa già lo stesso
+`cvFormatEnum` condiviso da entrambi i `kind`). `tailorCoverLetterForApplication` fu **riordinata**
+per controllare il canonico prima del guard sulla lunghezza JD (non dopo, come nel percorso
+plain-`.tex`): un canonico `pdf_uploaded` deve poter essere allegato così com'è anche a
+un'application con una JD troppo corta o assente, dato che non c'è nessun testo da tailorizzare —
+verificato dal vivo proprio su un'application con `descriptionRaw: null` (JD a 0 caratteri), che
+avrebbe altrimenti bloccato la richiesta con un `422` prima ancora di controllare il canonico. Il
+resto del corpo della funzione (lettura `info.tex`/`body.tex`, manifest, guardrail, chiamata LLM,
+`applyLetterPatches`, `compileBundleAndStore`) resta byte-per-byte invariato — confermato via diff.
+`attachUploadedCoverLetterPdf` (mirror di `attachUploadedCvPdf`) ritorna `tailored: false` +
+`reason`, zero chiamate LLM, stesso principio "ogni application conserva esattamente cosa è stato
+usato" per non far cambiare silenziosamente un'application già "tailorizzata" a un futuro
+re-upload del canonico. `GET /cover-letter/canonical` ha guadagnato lo stesso branch
+`format === 'pdf_uploaded'` già presente per il CV.
+
+Un bug latente scoperto e corretto nello stesso giro (Task 5): il cross-check anti-fabbricazione
+della cover letter contro il CV canonico chiamava `classifySkillGaps` senza controllare se
+`canonicalCv.content` fosse `null` — vero per un CV canonico `pdf_uploaded` (nessun testo
+estraibile) — che avrebbe fatto crashare quella chiamata invece di degradare come già faceva per
+"nessun CV caricato affatto".
+
+```bash
+curl -b session.txt -X POST http://localhost:3000/tailor/cover-letter/upload-zip -F "file=@letter.zip"
+curl -b session.txt -X POST http://localhost:3000/tailor/cover-letter/upload-pdf -F "file=@letter.pdf"
+curl -b session.txt -X POST http://localhost:3000/tailor/<applicationId>/cover-letter
+# canonico pdf_uploaded → {"tailored": false, "reason": "...", "compile": {"compiled": true, ...}}
+```
+
+**Verificato dal vivo contro Postgres reale e il server di sviluppo reale**, per entrambe le
+estensioni: zip valido → `201` con `files: ["main.tex","info.tex","body.tex"]`; zip incompleto
+(manca `body.tex`) → `422` con il messaggio d'errore corretto; upload PDF → `201`
+`format: "pdf_uploaded"`; `GET /cover-letter/canonical` che lo riflette; tailoring contro
+un'application con JD a 0 caratteri → `200` `tailored: false` (prova diretta che il riordino
+funziona); un successivo re-upload del bundle `.tex` (zip) → torna canonico, l'upload-più-recente-
+vince confermato; un secondo tentativo di tailoring sulla stessa application a 0 caratteri con il
+canonico tornato `.tex` → `422` "no usable job description" (stesso guard, stesso messaggio — il
+riordino non ha indebolito il controllo, solo spostato relativamente al fetch del canonico).
+
+**Lato frontend (`swipe-web/`):** vedi `swipe-web/README.md` per il dettaglio completo — Settings
+guadagna due nuovi controlli upload ("Oppure: progetto cover letter completo (zip)" e "Oppure:
+cover letter già pronta (PDF)"), e il Tracker propaga correttamente `tailored`/`reason` anche per
+la cover letter (prima arrivavano sempre `undefined` per un bug di mapping risolto nella stessa
+sessione, non specifico allo zip/PDF).
+
+#### Guardia decompression-bomb + 413 reali (non più inghiottiti in un 500)
+
+Una revisione finale dell'intero lavoro zip/PDF (prima di considerarlo chiuso) ha trovato due
+problemi non coperti dai singoli task sopra:
+
+1. **Nessun limite su dimensione totale non compressa/numero di voci in `extractZipEntries`.** Uno
+   zip creato ad arte, ben sotto il limite multipart di 5MB, può dichiarare una dimensione
+   non-compressa enormemente sproporzionata (verificato con uno zip da 60KB che dichiara 60MB) —
+   `entry.getData()` l'avrebbe allocata per intero, un modo per un singolo utente autenticato di
+   mandare in OOM il processo Fastify condiviso. Corretto controllando `entry.header.size` di ogni
+   voce contro un totale corrente di 50MB e un tetto di 200 voci **prima** di chiamare mai
+   `getData()`, lanciando `ZipTooLargeError` (`422`) invece di allocare.
+2. **Il 413 reale di `@fastify/multipart`** (un file oltre il limite di 5MB configurato in
+   `app.mjs`) veniva inghiottito dal fallback generico `500` "tailoring failed" del modulo tailor —
+   ora passato attraverso con il suo status/messaggio reali.
+
+Verificato dal vivo: uno zip da 60KB che dichiara 60MB non compressi → `422` con un messaggio
+chiaro, server rimasto sano subito dopo; un upload zip legittimo continua a riuscire (`201`),
+inalterato dalla nuova guardia; un PDF da 6MB → `413` invece di `500`.
 
 #### Download
 
@@ -1272,10 +1432,13 @@ che "Copia" scrive davvero negli appunti del browser (permessi clipboard concess
 contesto Playwright, altrimenti bloccato dal browser stesso) — non solo che il bottone esiste.
 
 **Limiti onesti, non silenziosi:**
-- **Nessun motore LaTeX in questo ambiente** (tectonic/pdflatex non installati) — entrambi i
-  percorsi sono verificati fino al tentativo di compilazione compreso, mai con una compilazione
-  riuscita; il length-gate della cover letter non è mai stato eseguito su un PDF vero per lo stesso
-  motivo.
+- ~~Nessun motore LaTeX in questo ambiente~~ — **stale**: `tectonic`/`pdflatex` sono entrambi
+  disponibili qui da una sessione successiva (2026-08-03, compilazione riuscita per CV e cover
+  letter con una vera chiave Gemini — vedi `DECISIONS.md`), e la verifica del CV da zip sopra
+  (stessa sessione dei findings del riquadro precedente) ha prodotto un altro PDF reale a 1 pagina.
+  Questa nota è rimasta non corretta da allora — vedi il riquadro "Un secondo problema, minore..."
+  sopra per un bug reale (non un limite d'ambiente) trovato proprio grazie a questa compilazione
+  riuscita: il conteggio pagine risulta sempre `0` con `tectonic`.
 - **`ANTHROPIC_API_KEY` reale** mai verificata, stesso limite di ogni altro modulo che chiama
   Anthropic in questo ambiente.
 - **Solo LaTeX, non HTML** (scelta esplicita, D8) — nessun meccanismo di slot-extraction per

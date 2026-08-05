@@ -137,6 +137,55 @@ error, check the terminal for the real port and update `AUTH_TRUSTED_ORIGINS` to
   `CanonicalCvDetail` union (`format: 'latex' | 'pdf_uploaded'`) and `openDiff` narrows on it
   defensively before touching `.content`, even though the diff button is never rendered for
   a `pdf_uploaded` result in normal use.
+- **Zip project uploads + cover-letter PDF-as-is** (Settings, later session — closes the last two
+  gaps of a plan explicitly deferred, `docs/superpowers/plans/2026-08-04-document-upload-zip-pdf.md`):
+  three more upload controls in `DocumentsSection`, alongside the plain-`.tex`/PDF-as-is ones above
+  — "Oppure: progetto CV completo (zip)" (a LaTeX project with sibling assets: images, a custom
+  `.cls`, fonts — the plain single-`.tex` upload can't carry those), "Oppure: progetto cover letter
+  completo (zip)" (the same idea for the 3-file `main.tex`/`info.tex`/`body.tex` bundle), and
+  "Oppure: cover letter già pronta (PDF)" (mirroring the CV's own PDF-as-is path). Per **explicit
+  user request**, the plain-`.tex`/3-separate-`.tex`-fields upload blocks were **removed from this
+  UI** in the same session — only "zip" or "PDF" are offered as canonical-document sources now (the
+  backend routes for the plain upload are untouched and still valid for API/script use, see
+  `server/README.md`). Each of the now-6 upload targets (CV: plain-removed/PDF/zip; cover letter:
+  plain-removed/PDF/zip) clears its siblings' state on a successful upload — **a real bug caught and
+  fixed the same session**: the 3 new handlers correctly cleared their siblings, but the pre-existing
+  ones didn't clear the 3 new ones, so uploading a CV zip then re-uploading the plain `.tex` left
+  both "Caricato ✓" notes showing simultaneously even though the backend only ever treats the most
+  recent upload as canonical (most-recent-upload-wins). Fixed by adding the missing
+  `setCvZipInfo(null)`/`setLetterZipInfo(null)`/`setLetterPdfInfo(null)` calls to the 3 pre-existing
+  handlers — all 6 upload targets now clear both siblings within their group, confirmed by re-tracing
+  every handler pair.
+  **Verified live differently for the two halves**, per the environment's own constraints: the 3 new
+  endpoints were confirmed working end-to-end via real `curl` multipart uploads against the live dev
+  server with real fixture files (a real zip archive, a real PDF) — real `family`/`slotCount`/
+  `assetCount`/`files` in the responses — plus a Playwright screenshot confirming the new blocks
+  render with the right labels/inputs/buttons wired up. A full click-through-the-browser upload
+  (selecting a real file via the browser's own file picker) hit an environment-specific snag
+  unrelated to this code: this Codespace's `VITE_API_URL` pointed at a public devtunnel domain whose
+  session cookie doesn't survive a real Chromium session in this sandbox (only the tunnel's own relay
+  cookie does) — confirmed as a tunnel/cookie interaction, not a defect here, by the curl-level
+  verification succeeding against the exact same fixtures and endpoints.
+- **Cover-letter `tailored`/`reason` passthrough + PDF-as-is diff guard** (`TrackerPage.tsx`, same
+  session as the uploads above) — two small, related fixes needed once the cover letter could also
+  be a `pdf_uploaded` canonical (mirroring the CV's already-existing handling): (1) `runTailor`'s
+  result mapping used to read `tailored`/`reason` off `cvResult` only, which is `null` for a cover
+  letter — so a cover letter's own `tailored: false` PDF-as-is result was silently dropped and never
+  reached the UI (both fields stayed `undefined`, not `false`, so the "PDF used as-is" branch never
+  fired). Fixed by reading both fields off the tailor `result` directly, which both `CvTailorResult`
+  and `CoverLetterTailorResult` now declare. (2) `openDiff`'s cover-letter branch gained the same
+  `canonical.format === 'pdf_uploaded'` guard the CV branch already had — without it, opening the
+  diff view against a PDF-as-is cover letter would read `canonical.infoTex`/`canonical.bodyTex`,
+  which don't exist on that union variant (a `tsc` error, and would have been `undefined` at
+  runtime); now it shows a clear "no text to compare" message and returns early instead, same
+  pattern as the CV. Verified live: with a real PDF uploaded as the canonical cover letter, clicking
+  "Tailor Cover letter" now correctly shows the "📎 PDF usato così com'è" hint and a download link
+  with no "Vedi differenze" button — confirming fix (1); fix (2)'s guard code was verified by type
+  narrowing (`tsc -b` compiles clean) and structural equivalence to the already-proven CV guard,
+  since no already-tailored `latex`-format cover letter document existed in this dev DB to drive a
+  live diff click-through against (the `.tex` tailoring path itself needs a real LLM call, which
+  this environment's placeholder `ANTHROPIC_API_KEY` can't reach — the same ceiling every other
+  LLM-touching path here has hit).
 - **"📝 Vedi differenze"** (`components/DiffModal.tsx`, same-day continuation) — appears next
   to each tailor result once one exists, opening a before/after view of the canonical document
   the user uploaded vs. what this application's tailoring actually changed. A raw line diff

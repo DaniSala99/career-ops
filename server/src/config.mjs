@@ -9,27 +9,9 @@ const schema = z.object({
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required — see server/.env.example'),
   REDIS_URL: z.string().min(1, 'REDIS_URL is required — see server/.env.example'),
 
-  // See DECISIONS.md D10: 'anthropic' remains the default/production provider
-  // (D4); 'gemini' is a free-tier local-dev alternative for testing without
-  // Anthropic billing set up — same callModel({model, systemPrompt,
-  // userMessage, tier}) shape either way (modules/evaluate/llm-client.mjs).
-  LLM_PROVIDER: z.enum(['anthropic', 'gemini']).default('anthropic'),
-
   ANTHROPIC_API_KEY: z.string().min(1).optional(),
   ANTHROPIC_MODEL_ECONOMY: z.string().default('claude-haiku-4-5-20251001'),
   ANTHROPIC_MODEL_PREMIUM: z.string().default('claude-sonnet-5'),
-
-  GEMINI_API_KEY: z.string().min(1).optional(),
-  // Free-tier model, no billing required — see ../../gemini-eval.mjs's own
-  // deprecation-tracking comment for why this needs periodic bumping.
-  // 'gemini-flash-latest' is Google's own moving alias, not a pinned
-  // snapshot — chosen deliberately after 'gemini-2.5-flash' (this file's
-  // original default) turned out to already be blocked for new API keys
-  // ("no longer available to new users", confirmed live 2026-07-25) despite
-  // still being listed in the models catalog. A moving alias trades pin-down
-  // reproducibility for not needing this bumped again on the next deprecation.
-  GEMINI_MODEL_ECONOMY: z.string().default('gemini-flash-latest'),
-  GEMINI_MODEL_PREMIUM: z.string().default('gemini-flash-latest'),
 
   EVAL_PREMIUM_SCORE_THRESHOLD: z.coerce.number().min(1).max(5).default(3.8),
 
@@ -91,18 +73,18 @@ export const config = {
   redisUrl: parsed.data.REDIS_URL,
 
   llm: {
-    provider: parsed.data.LLM_PROVIDER,
     anthropicApiKey: parsed.data.ANTHROPIC_API_KEY,
-    geminiApiKey: parsed.data.GEMINI_API_KEY,
-    // economyModel/premiumModel resolve to whichever provider is active —
-    // callers (run-evaluate.mjs, modules/tailor) never branch on provider
-    // themselves, only llm-client.mjs does.
-    economyModel: parsed.data.LLM_PROVIDER === 'gemini'
-      ? parsed.data.GEMINI_MODEL_ECONOMY
-      : parsed.data.ANTHROPIC_MODEL_ECONOMY,
-    premiumModel: parsed.data.LLM_PROVIDER === 'gemini'
-      ? parsed.data.GEMINI_MODEL_PREMIUM
-      : parsed.data.ANTHROPIC_MODEL_PREMIUM,
+    // Fixed defaults for the 'anthropic_hosted'/'anthropic' providers
+    // (modules/llm/resolve.mjs) — never toggled by a provider switch, unlike
+    // the pre-D13 config these replaced (see resolve.mjs's own history: a
+    // now-removed `LLM_PROVIDER` env var used to flip these to the Gemini
+    // model names whenever a deployment set it to 'gemini' for D10's
+    // free-tier local-dev workaround, which silently broke every
+    // 'anthropic_hosted' user — the real Anthropic API request carried a
+    // Gemini model name and would have 400'd. Caught live 2026-08-05 while
+    // verifying the zip-CV tailoring path end-to-end.
+    anthropicEconomyModel: parsed.data.ANTHROPIC_MODEL_ECONOMY,
+    anthropicPremiumModel: parsed.data.ANTHROPIC_MODEL_PREMIUM,
     premiumScoreThreshold: parsed.data.EVAL_PREMIUM_SCORE_THRESHOLD,
     credentialsEncryptionKey: parsed.data.CREDENTIALS_ENCRYPTION_KEY,
   },

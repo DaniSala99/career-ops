@@ -43,19 +43,37 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
  * CV:
  *   POST /cv/upload — multipart, field "file" — validates the layout family
  *     (resumeSubheading/tabularx-itemize/luxsleekCV) and stores it canonical.
+ *     UI surface removed from Settings (zip/PDF only, per explicit user
+ *     request) — route kept for API/script use, see server/README.md.
+ *   POST /cv/upload-zip — multipart, field "file" — a zip of the user's whole
+ *     LaTeX project (exactly one .tex + any sibling assets: images, .cls,
+ *     fonts). Extracted via lib/zip-extract.mjs, stored as a directory so
+ *     tectonic/pdflatex's cwd-relative asset resolution just works at
+ *     compile time. Same family validation as the plain upload.
  *   POST /cv/upload-pdf — multipart, field "file" — roadmap Fase 6.3's path
  *     (a): a ready-made PDF with nothing to tailor, stored canonical as-is.
  *   POST /:applicationId/cv — tailors the canonical .tex in place for one
  *     application (run-cv-tailor.mjs), compiles it, returns the result — or,
  *     if the canonical CV is a path-(a) PDF, just attaches it unchanged
- *     (`tailored: false` in the response, no LLM call).
+ *     (`tailored: false` in the response, no LLM call). If the canonical came
+ *     from a zip, sibling assets are copied alongside the patched cv.tex into
+ *     a fresh per-application directory before compiling.
  *
  * Cover letter:
  *   POST /cover-letter/upload — multipart, fields "main"/"info"/"body" (+ any
  *     extra file parts as sibling assets, e.g. a signature image) — stores
- *     the bundle canonical.
+ *     the bundle canonical. UI surface removed from Settings (zip/PDF only,
+ *     per explicit user request) — route kept for API/script use.
+ *   POST /cover-letter/upload-zip — multipart, field "file" — a zip
+ *     containing main.tex/info.tex/body.tex (+ any sibling assets), same
+ *     validation as the 3-field upload (422 if any of the three is missing).
+ *   POST /cover-letter/upload-pdf — multipart, field "file" — the cover
+ *     letter's own path-(a): a ready-made PDF, stored canonical as-is,
+ *     mirroring the CV's upload-pdf.
  *   POST /:applicationId/cover-letter — tailors the bundle in place
- *     (run-cover-letter-tailor.mjs), compiles it, runs the length gate.
+ *     (run-cover-letter-tailor.mjs), compiles it, runs the length gate — or,
+ *     if the canonical is a path-(a) PDF, just attaches it unchanged
+ *     (`tailored: false`, no LLM call), same short-circuit as the CV.
  *
  * Both: GET /:applicationId lists every document (canonical + tailored +
  * pdf) for that application; GET /:applicationId/documents/:documentId/file
