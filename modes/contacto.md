@@ -18,7 +18,7 @@ short message; otherwise run the LinkedIn power move below.
 ## LinkedIn power move (default)
 
 1. **Identify targets**:
-   - For each contact type needed (recruiter, hiring manager, 2-3 peers, interviewer if scheduled), first try:
+   - For each contact type needed (recruiter, hiring manager, 2-3 peers), first try:
      `node apollo-lookup.mjs --company "{company}" --role {recruiter|hiring_manager|peer} [--domain {domain}]`
    - If the result is `{"available": true, "contact": {...not null...}}` → use `name`/`title` as the
      identified contact, and remember `email`/`emailVerified` for the output step below.
