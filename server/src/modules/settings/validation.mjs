@@ -27,3 +27,10 @@ export const llmCredentialSchema = z.object({
   economyModel: z.string().min(1).max(128).optional(),
   premiumModel: z.string().min(1).max(128).optional(),
 }).strict();
+
+// Apollo BYOK (docs/superpowers/specs/2026-08-05-apollo-contacto-integration-design.md).
+// Single provider, unlike llmCredentialSchema — apiKey is required here (no
+// Apollo endpoint that works without one, unlike a local Ollama).
+export const apolloCredentialSchema = z.object({
+  apiKey: z.string().min(1),
+}).strict();

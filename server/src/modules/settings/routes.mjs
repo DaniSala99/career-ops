@@ -1,9 +1,10 @@
 import { requireAuth } from '../auth/require-auth.mjs';
 import { upsertUserScheduler, removeUserScheduler } from '../pipeline/queue.mjs';
 import { getUser, updateUser } from './repo.mjs';
-import { updateSettingsSchema, llmCredentialSchema } from './validation.mjs';
+import { updateSettingsSchema, llmCredentialSchema, apolloCredentialSchema } from './validation.mjs';
 import { listCredentialSummaries, upsertCredential, deleteCredential, getDecryptedCredential } from '../llm/repo.mjs';
 import { EncryptionKeyMissingError } from '../llm/crypto.mjs';
+import { getApolloCredentialSummary, upsertApolloCredential, deleteApolloCredential } from '../contacts/repo.mjs';
 
 function toPublicUser(user) {
   // Same shape for GET and PATCH — never echo back better-auth-only columns
@@ -126,6 +127,28 @@ export default async function settingsRoutes(app) {
     if (user?.llmProvider === provider) {
       await updateUser(request.userId, { llmProvider: 'anthropic_hosted' });
     }
+    reply.code(204);
+  });
+
+  // Apollo BYOK (docs/superpowers/specs/2026-08-05-apollo-contacto-integration-design.md)
+  // — single credential, no :provider param (unlike llm-credentials, Apollo
+  // is one provider). Same never-echo-the-key shape as listCredentialSummaries.
+  app.get('/apollo-credential', async (request) => {
+    return getApolloCredentialSummary(request.userId);
+  });
+
+  app.put('/apollo-credential', async (request, reply) => {
+    const parsed = apolloCredentialSchema.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      reply.code(400);
+      return { error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ') };
+    }
+    await upsertApolloCredential(request.userId, parsed.data.apiKey);
+    return getApolloCredentialSummary(request.userId);
+  });
+
+  app.delete('/apollo-credential', async (request, reply) => {
+    await deleteApolloCredential(request.userId);
     reply.code(204);
   });
 }
