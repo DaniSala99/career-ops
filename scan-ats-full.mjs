@@ -30,7 +30,7 @@
  */
 
 import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync } from 'fs';
-import { pathToFileURL } from 'url';
+import { pathToFileURL, fileURLToPath } from 'url';
 import path from 'path';
 import yaml from 'js-yaml';
 
@@ -47,7 +47,13 @@ import { normalizeCompany } from './tracker-utils.mjs';
 
 const PORTALS_PATH = process.env.CAREER_OPS_PORTALS || 'portals.yml';
 const PIPELINE_PATH = 'data/pipeline.md';
-const CACHE_DIR = 'data/cache/ats-companies';
+// Absolute, independent of the caller's cwd — this script is invoked both as
+// `node scan-ats-full.mjs` from the repo root (cwd = repo root, where the
+// relative form used to resolve correctly by coincidence) and imported by
+// server/src/modules/scan/run-scan-ats-full.mjs (cwd = server/, where the old
+// relative form would have silently written/read a different, wrong
+// directory and defeated the whole point of caching across both callers).
+const CACHE_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'data/cache/ats-companies');
 const CACHE_TTL_HOURS = 24;
 // Tracks `main` deliberately: the dataset's value is freshness (new boards
 // appear weekly), so pinning a commit would defeat the purpose. Integrity rests
@@ -77,7 +83,7 @@ export function entryOnHost(name, careersUrl, isCanonicalHost) {
 
 // Each source: the provider module that does the fetching, plus how to turn a
 // dataset entry into a synthetic PortalEntry the provider can detect/fetch.
-const SOURCES = {
+export const SOURCES = {
   greenhouse: {
     provider: greenhouse,
     dataset: `${DATASET_BASE}/greenhouse_companies.json`,
@@ -219,7 +225,7 @@ function parseArgs(argv) {
 //   'stale' — network fetch failed; falling back to an expired cache
 //   'empty' — no data at all (no cache, fetch failed/non-array)
 // The status lets callers (and --json) distinguish a degraded scan from an empty one.
-async function loadCompanyList(name, url) {
+export async function loadCompanyList(name, url) {
   mkdirSync(CACHE_DIR, { recursive: true });
   const cacheFile = path.join(CACHE_DIR, `${name}.json`);
   if (existsSync(cacheFile)) {
