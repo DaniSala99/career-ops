@@ -7,6 +7,7 @@ import { config } from '../../config.mjs';
 
 export const QUEUE_NAME = 'daily-pipeline';
 export const GLOBAL_SCAN_SCHEDULER_ID = 'global-scan';
+export const REVERSE_ATS_SCAN_SCHEDULER_ID = 'global-scan-reverse-ats';
 
 export const queue = new Queue(QUEUE_NAME, { connection: redis });
 
@@ -18,6 +19,20 @@ export async function upsertGlobalScanScheduler() {
     GLOBAL_SCAN_SCHEDULER_ID,
     { pattern: config.pipeline.scanCron },
     { name: 'global-scan', data: {}, opts: JOB_OPTS },
+  );
+}
+
+/**
+ * One fixed-schedule job that walks Greenhouse/Lever/Ashby/Workday's public
+ * company directories and writes fresh postings into the same shared `jobs`
+ * table (see run-scan-ats-full.mjs) — global, not per-user, same as
+ * global-scan above (docs/superpowers/specs/2026-08-05-reverse-ats-scan-integration-design.md).
+ */
+export async function upsertReverseAtsScanScheduler() {
+  await queue.upsertJobScheduler(
+    REVERSE_ATS_SCAN_SCHEDULER_ID,
+    { pattern: config.pipeline.reverseAtsScanCron },
+    { name: 'global-scan-reverse-ats', data: {}, opts: JOB_OPTS },
   );
 }
 
@@ -70,6 +85,7 @@ export async function removeGmailIngestScheduler(userId) {
  */
 export async function bootstrapSchedulers() {
   await upsertGlobalScanScheduler();
+  await upsertReverseAtsScanScheduler();
 
   const allUsers = await db.select().from(users);
   let scheduled = 0;
