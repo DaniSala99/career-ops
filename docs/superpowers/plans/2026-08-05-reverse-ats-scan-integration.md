@@ -185,28 +185,51 @@ EOF
 ### Task 2: `runReverseAtsScan()` — the core scan function
 
 **Files:**
+- Modify: `server/src/modules/scan/run-scan.mjs`
 - Create: `server/src/modules/scan/run-scan-ats-full.mjs`
 
 **Interfaces:**
 - Consumes: `SOURCES`, `loadCompanyList`, `classifyPostingDate`, `sampleCompanies` (all from Task 1's
   `../../../../scan-ats-full.mjs`); `makeHttpCtx` (from `../../../../providers/_http.mjs`, already used
-  by `server/src/modules/scan/providers.mjs`); `upsertJob` (from `./jobs-repo.mjs`); `fingerprintText`
-  (from `../../../../fingerprint-core.mjs`, already used by `run-scan.mjs`); `config` (from
-  `../../config.mjs` — `config.pipeline.reverseAtsScanSinceDays`, added in Task 3. Task 2 can be
-  written and tested with an explicit `sinceDays` override before Task 3 lands the config default).
-- Produces: `runReverseAtsScan(opts?: {sinceDays?: number, limit?: number, providers?: string[]})
-  => Promise<{companiesScanned: number, companiesFailed: number, jobsFound: number,
-  jobsUpserted: number, droppedStale: number, droppedUndated: number,
-  datasetStatus: Record<string,string>, errors: Array<{provider: string, company: string, error: string}>}>`
-  — consumed by Task 4 (processor dispatch) and Task 5 (manual route).
+  by `server/src/modules/scan/providers.mjs`); `upsertJob` (from `./jobs-repo.mjs`); `normalizeListing`
+  (from `./run-scan.mjs`, exported by this task's own Step 1 below — not yet exported as of Task 1);
+  `config` (from `../../config.mjs` — `config.pipeline.reverseAtsScanSinceDays`, added in Task 3.
+  Task 2 can be written and tested with an explicit `sinceDays` override before Task 3 lands the
+  config default).
+- Produces: `normalizeListing(raw, entry, providerId)` now exported from `run-scan.mjs` (was a local,
+  unexported function — this task's own module needs the exact same field mapping, so it's exported
+  and reused instead of redefined, avoiding a near-duplicate 10-line function in two files).
+  `runReverseAtsScan(opts?: {sinceDays?: number, limit?: number, providers?: string[]}) =>
+  Promise<{companiesScanned: number, companiesFailed: number, jobsFound: number, jobsUpserted: number,
+  droppedStale: number, droppedUndated: number, datasetStatus: Record<string,string>,
+  errors: Array<{provider: string, company: string, error: string}>}>` — consumed by Task 4
+  (processor dispatch) and Task 5 (manual route).
 
-- [ ] **Step 1: Write `server/src/modules/scan/run-scan-ats-full.mjs`**
+- [ ] **Step 1: Export `normalizeListing` from `run-scan.mjs`**
+
+In `server/src/modules/scan/run-scan.mjs`, find:
+```js
+function normalizeListing(raw, entry, providerId) {
+```
+Change to:
+```js
+// Exported so run-scan-ats-full.mjs (the reverse-ATS discovery walk) can
+// produce jobs in the exact same shape without redefining this mapping —
+// both scan mechanisms write into the same `jobs` table and must agree on
+// how a provider's raw listing becomes a row.
+export function normalizeListing(raw, entry, providerId) {
+```
+
+Run `node --check src/modules/scan/run-scan.mjs` (from `server/`) — expected: no output. This is the
+only change to this file; `runScan()`'s own behavior and every other function in it are untouched.
+
+- [ ] **Step 2: Write `server/src/modules/scan/run-scan-ats-full.mjs`**
 
 ```js
-import { fingerprintText } from '../../../../fingerprint-core.mjs';
 import { SOURCES, loadCompanyList, classifyPostingDate, sampleCompanies } from '../../../../scan-ats-full.mjs';
 import { makeHttpCtx } from '../../../../providers/_http.mjs';
 import { upsertJob } from './jobs-repo.mjs';
+import { normalizeListing } from './run-scan.mjs';
 import { config } from '../../config.mjs';
 
 // Same courtesy throttle value as run-scan.mjs's PER_PROVIDER_CONCURRENCY —
@@ -217,27 +240,6 @@ import { config } from '../../config.mjs';
 // Promise.all below); only entries within the SAME provider are throttled
 // against each other.
 const PER_PROVIDER_CONCURRENCY = 3;
-
-/**
- * Same shape run-scan.mjs's normalizeListing produces (field-for-field), so
- * a job discovered by this walk and a job discovered by the curated
- * company-first scan (run-scan.mjs) land in the exact same jobs table shape
- * — provider stays the plain SOURCES key ('greenhouse' etc), never a
- * CLI-specific suffixed variant.
- */
-function normalizeListing(raw, providerId) {
-  return {
-    fingerprint: fingerprintText(raw.description || ''),
-    provider: providerId,
-    company: raw.company,
-    title: raw.title,
-    location: raw.location || null,
-    remote: typeof raw.remote === 'boolean' ? raw.remote : null,
-    url: raw.url,
-    descriptionRaw: raw.description || null,
-    postedAt: raw.postedAt ? new Date(raw.postedAt) : null,
-  };
-}
 
 async function mapWithConcurrency(items, limit, fn) {
   let next = 0;
@@ -313,7 +315,7 @@ export async function runReverseAtsScan(opts = {}) {
         const dateClass = classifyPostingDate(raw, cutoff);
         if (dateClass === 'stale') { summary.droppedStale += 1; continue; }
         if (dateClass === 'undated') { summary.droppedUndated += 1; continue; }
-        await upsertJob(normalizeListing(raw, providerId));
+        await upsertJob(normalizeListing(raw, entry, providerId));
         summary.jobsUpserted += 1;
       }
     });
@@ -323,14 +325,22 @@ export async function runReverseAtsScan(opts = {}) {
 }
 ```
 
-- [ ] **Step 2: `node --check` the new file**
+Note `normalizeListing(raw, entry, providerId)` — three arguments, matching `run-scan.mjs`'s real
+signature (Step 1 exported it unchanged). `entry` is already in scope inside the `mapWithConcurrency`
+callback, so `raw.company || entry.name`'s existing fallback in `normalizeListing` works identically
+here to how it already works in `run-scan.mjs` — a company whose listing omits its own name still
+gets `entry.name` (the SOURCES-derived company slug) instead of an empty string.
+
+- [ ] **Step 3: `node --check` both touched files**
 
 ```bash
-cd /workspaces/career-ops/server && node --check src/modules/scan/run-scan-ats-full.mjs
+cd /workspaces/career-ops/server
+node --check src/modules/scan/run-scan.mjs
+node --check src/modules/scan/run-scan-ats-full.mjs
 ```
-Expected: no output.
+Expected: no output from either.
 
-- [ ] **Step 3: Temporary hardcoded-`sinceDays` live test — one provider, small limit, before Task 3's config exists**
+- [ ] **Step 4: Temporary hardcoded-`sinceDays` live test — one provider, small limit, before Task 3's config exists**
 
 Since `config.pipeline.reverseAtsScanSinceDays` doesn't exist until Task 3, pass `sinceDays`
 explicitly so this test doesn't crash on `undefined`. Write a throwaway script (not committed —
@@ -351,27 +361,27 @@ number ≥ 0 (a 30-day window on 10 real companies may or may not have fresh pos
 honest result, not a failure, as long as `companiesFailed`/`errors` don't show something broken).
 `datasetStatus.greenhouse` should be `"ok"`.
 
-- [ ] **Step 4: Confirm real rows landed in Postgres, correctly deduped against the curated scan**
+- [ ] **Step 5: Confirm real rows landed in Postgres, correctly deduped against the curated scan**
 
 ```bash
 docker exec career-ops-server-postgres-1 psql -U careerops -d careerops -c "
 select provider, count(*) from jobs where provider = 'greenhouse' group by provider;"
 ```
-Expected: a real count > 0 if `jobsUpserted` was > 0 in Step 3. Then re-run Step 3's script a second
+Expected: a real count > 0 if `jobsUpserted` was > 0 in Step 4. Then re-run Step 4's script a second
 time and confirm the count does NOT double (upsert-by-URL, not insert) — same `jobsUpserted` count
 roughly (may differ slightly if new postings appeared between runs, but should not be 2x).
 
-- [ ] **Step 5: Clean up the throwaway script**
+- [ ] **Step 6: Clean up the throwaway script**
 
 ```bash
 rm /tmp/test-reverse-scan.mjs
 ```
 
-- [ ] **Step 6: Commit**
+- [ ] **Step 7: Commit**
 
 ```bash
 cd /workspaces/career-ops
-git add server/src/modules/scan/run-scan-ats-full.mjs
+git add server/src/modules/scan/run-scan.mjs server/src/modules/scan/run-scan-ats-full.mjs
 git commit -m "$(cat <<'EOF'
 Add runReverseAtsScan: reverse-ATS discovery wired into the server
 
@@ -381,6 +391,9 @@ SOURCES/loadCompanyList, exported in the prior commit) and upserts fresh
 postings into the shared jobs table via the same upsertJob run-scan.mjs
 uses — no title/location filter at scan time (see the design spec for why),
 per-provider courtesy throttling matching run-scan.mjs's own pattern.
+normalizeListing is now exported from run-scan.mjs and reused here instead
+of being redefined, so both scan mechanisms agree on the field mapping from
+one place.
 
 Verified live against real Postgres: real Greenhouse companies walked, real
 postings upserted, re-running the same scan correctly deduped by URL instead
@@ -893,7 +906,11 @@ or a real command with an expected result to check.
 
 **Type/name consistency:** `runReverseAtsScan` (Task 2's export) is imported with that exact name in
 Task 4 (`processor.mjs`) and Task 5 (`routes.mjs`). `SOURCES`/`loadCompanyList` (Task 1's exports) are
-imported with those exact names in Task 2. `config.pipeline.reverseAtsScanCron`/`reverseAtsScanSinceDays`
+imported with those exact names in Task 2. `normalizeListing(raw, entry, providerId)` (exported from
+`run-scan.mjs` in Task 2 Step 1, pre-flight fix — was a local unexported function, now reused instead
+of redefined) is called with all three arguments at its one call site in Task 2 Step 2, matching the
+exported signature exactly (the earlier draft's two-argument redefinition was caught and fixed before
+dispatch, not left for the reviewer to find). `config.pipeline.reverseAtsScanCron`/`reverseAtsScanSinceDays`
 (Task 3's additions) are read with those exact names in Task 2 (`sinceDays` default) and Task 4
 (scheduler pattern). `REVERSE_ATS_SCAN_SCHEDULER_ID`/`upsertReverseAtsScanScheduler` (Task 4) match
 the existing `GLOBAL_SCAN_SCHEDULER_ID`/`upsertGlobalScanScheduler` naming convention exactly.
