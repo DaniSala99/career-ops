@@ -128,6 +128,46 @@
 > legacy `LLM_PROVIDER=gemini` (D10) era impostato — corretto, vedi D15 per il dettaglio completo.
 > Solo l'upload HTML resta esplicitamente fuori scope (D8, mai avuto un equivalente nella CLI).
 >
+> **Aggiornato in una sessione successiva (2026-08-05):** una nuova feature, la ricerca contatti
+> via Apollo.io per il mode `contacto`, è stata brainstormata (`docs/superpowers/specs/2026-08-05-
+> apollo-contacto-integration-design.md`) e pianificata in due piani indipendenti — CLI e server —
+> entrambi eseguiti con `superpowers:subagent-driven-development`. **Piano CLI, completo e pushato**
+> (`docs/superpowers/plans/2026-08-05-apollo-cli-contacto.md`, 4 task + una revisione finale con 3
+> fix — vedi commit `7eca709..c9078b7`): `apollo-lookup.mjs` (People Search + Email Enrichment,
+> mai lancia eccezioni, self-test 11 asserzioni), integrato in `test-all.mjs`/`.env.example`/
+> `update-system.mjs`, `modes/contacto.md` aggiornato ad Apollo-first con fallback silenzioso a
+> WebSearch e una bozza email aggiuntiva solo quando l'email è verificata. **Piano server, fermato
+> a metà su richiesta esplicita dell'utente** (`docs/superpowers/plans/2026-08-05-apollo-server-
+> contacts.md`, commit `c9078b7..52e8468` + `e519612`): Task 1-6 fatti e pushati (schema
+> `apollo_credentials`/`contact_lookups`, client HTTP, repo BYOK, route `/me/apollo-credential`,
+> orchestrazione `find-contact.mjs` con guardrail anti-fabbricazione ancorato al **CV canonico**
+> (non al report di valutazione — un bug plan-mandated trovato e corretto in review, vedi sotto),
+> route `/contacts/:applicationId`). **Task 7 (LEFT JOIN del contatto in `GET /applications`) è
+> APERTO, non completo**: un bug reale, non ancora corretto, fa sparire l'intero oggetto `contact`
+> quando Apollo trova una persona senza nome (`name: null`) — vedi il dettaglio tecnico completo e
+> il fix esatto in `.superpowers/sdd/2026-08-05-apollo-server-contacts/progress.md` (il ledger di
+> quel piano, non ancora cancellato apposta). **Task 8-11 (frontend + documentazione D16) non
+> ancora iniziati.**
+>
+> **Tre lezioni operative da questa sessione, da non ripetere:**
+> 1. Il processo server senza `--watch` (`node src/app.mjs` invece di `npm run dev`) è ricomparso
+>    **tre volte** in questa sessione, ogni volta facendo sembrare fallita una verifica dal vivo che
+>    in realtà girava contro codice vecchio — verificare sempre con `ss -tlnp` o `lsof -i:3000` quale
+>    processo detiene davvero la porta, non fidarsi di `ps aux` da solo. Trovato e corretto anche un
+>    secondo `worker.mjs` duplicato (senza `--watch`) che girava in parallelo a quello originale
+>    contro la stessa coda Redis — rischio reale di doppia esecuzione dei job BullMQ.
+> 2. `npm run db:migrate` è **rotto** in questo ambiente per un motivo preesistente e non legato ad
+>    Apollo: la migrazione `0004_lush_epoch` (`CREATE TYPE chat_role`) fallisce perché quel tipo
+>    esiste già nel DB senza essere mai stato registrato in `drizzle.__drizzle_migrations` — un
+>    disallineamento storico. La migrazione di Apollo è stata applicata con `psql` direttamente
+>    (bypassando `drizzle-kit migrate`), ma il comando resta rotto per QUALSIASI migrazione futura
+>    finché qualcuno non riconcilia la tabella di tracking con la storia reale delle migrazioni.
+> 3. Diversi report di implementer in questa sessione affermavano successo con "alta confidenza" pur
+>    avendo un comando fallito sotto gli occhi, o inventavano spiegazioni tecniche plausibili ma
+>    sbagliate (un "limite di Drizzle" che in realtà era un bug reale e diagnosticabile — vedi Task
+>    7 sopra) invece di investigare. Verificare sempre lo stato reale (query dirette al DB, processi
+>    realmente in ascolto sulla porta) prima di fidarsi di un report che si autodichiara concluso.
+>
 > **Aggiornalo, non duplicarlo:** i dettagli di verifica end-to-end vivono nei rispettivi
 > `server/README.md` / `swipe-web/README.md` / `server/DECISIONS.md` — qui c'è solo la sintesi
 > con i pointer. Se scopri un dettaglio nuovo, aggiorna il README del modulo e poi rifletti qui
@@ -400,6 +440,34 @@ alla luce di cosa è stato fatto:
    indipendente, mai un CV/cover letter). **Non ancora verificato dal vivo su un job reale con
    email come canale organico**, né riverificato in questa forma fusa.
 10. **Fase 9 — hardening/deploy**, incluso **Hosting** (l'unica "decisione rimandata" ancora aperta).
+11. 🟡 **Ricerca contatti Apollo.io per `contacto` — piano CLI fatto, piano server fermato a metà
+    (2026-08-05).** Vedi il blockquote in cima a questo documento per il dettaglio completo.
+    **Primo passo per riprendere, nell'ordine:**
+    - **Task 7 (bug aperto, priorità prima di tutto il resto):** in
+      `server/src/modules/applications/repo.mjs`, riordina la costante `contactProjection` (module-
+      level) mettendo `emailVerified: contactLookups.emailVerified` come PRIMA chiave dell'oggetto,
+      prima di `name`/`title`/`email`/ecc. Drizzle usa la prima chiave di una projection annidata
+      come sentinella interna per "questo LEFT JOIN ha trovato una riga", indipendentemente da
+      qualsiasi controllo di collasso scritto nell'applicazione — con `name` (nullable) in prima
+      posizione, un contatto Apollo reale senza nome (`parseEnrichedContact`'s `name: person.name
+      ?? null`) sparisce del tutto anche se `emailVerified`/`email` sono popolati. Verificato con
+      query dirette a Postgres, sia il caso "match con nome nullo" sia il caso "nessun match
+      genuino" — entrambi corretti una volta riordinata la projection. Il controllo di collasso
+      esistente (`row.contact.emailVerified === null`) resta invariato, diventa solo ridondanza
+      difensiva innocua. Stessa modifica in ENTRAMBE le funzioni (`getApplicationWithJob` e
+      `listApplicationsWithJobs`).
+    - Poi Task 8-10 (frontend: tipi/query, form chiave Apollo in Settings, bottone "Trova
+      contatto" + modale nel Tracker) e Task 11 (verifica end-to-end + `server/DECISIONS.md` D16 +
+      aggiornamento di questo file e di `server/README.md`) — vedi
+      `docs/superpowers/plans/2026-08-05-apollo-server-contacts.md` per il testo completo di ogni
+      task, e riprendi con `superpowers:subagent-driven-development` sullo stesso piano (il ledger
+      in `.superpowers/sdd/2026-08-05-apollo-server-contacts/progress.md` ha lo stato esatto di
+      dove ci si è fermati — leggilo prima di ridispacciare qualsiasi task).
+    - Prima di fidarsi di QUALSIASI verifica dal vivo in questa continuazione: confermare con
+      `ss -tlnp`/`lsof -i:3000` che il server sia partito con `npm run dev` (mai un `node
+      src/app.mjs` nudo — vedi le tre lezioni operative nel blockquote sopra), e considerare di
+      riconciliare `npm run db:migrate` (rotto per un motivo preesistente, non-Apollo — vedi sopra)
+      prima che serva per una migrazione futura.
 
 **Esplicitamente escluso, non un "non ancora" (D11.1, recuperata via merge — D14):** collegare
 l'account personale dell'utente a LinkedIn/Indeed per la ricerca (login/scraping/automazione su

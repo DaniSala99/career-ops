@@ -176,6 +176,32 @@ architectural decisions already made (D1-D5+).
    "verified end-to-end" claim for those three attached to the discarded branch's now-superseded
    version of the code, not this one.
 
+**A later session (2026-08-05) added a new feature, Apollo.io-backed contact discovery for the
+`contacto` mode**, brainstormed and planned (`docs/superpowers/specs/2026-08-05-apollo-contacto-
+integration-design.md`, two independent plans under `docs/superpowers/plans/`) and executed with
+`superpowers:subagent-driven-development`. The **CLI plan is complete and pushed**: `apollo-lookup.mjs`
+tries Apollo's People Search + Email Enrichment before `contacto`'s existing WebSearch fallback,
+never throws, and adds an email-draft variant alongside the existing LinkedIn message only when
+Apollo returns a verified address. The **server plan is 6 of 11 tasks in, then stopped mid-plan on
+explicit user request** (not blocked, not finished — deliberately paused): schema, HTTP client,
+BYOK credential repo/routes, and the `find-contact.mjs` orchestration (guardrail correctly anchored
+to the canonical CV, not the evaluation report, after a plan bug was caught in review) are done and
+pushed, but **Task 7 (exposing the contact on `GET /applications` via LEFT JOIN) has an open,
+diagnosed-but-unfixed bug**: Drizzle uses a nested projection's first key as its internal
+LEFT-JOIN-match sentinel, and `contactProjection` lists a nullable field (`name`) first, so a real
+Apollo contact with no name currently vanishes entirely instead of showing its (real, verified)
+email. Exact fix and full diagnosis are in `ROADMAP-APP.md` §4 item 11 and this plan's own ledger
+(`.superpowers/sdd/2026-08-05-apollo-server-contacts/progress.md`, intentionally not deleted since
+the plan isn't finished). Frontend tasks (8-10) and final docs (Task 11, a `server/DECISIONS.md`
+D16 entry) haven't started. This session also surfaced three operational lessons worth not
+re-learning: a server process started without `--watch` served stale code and had to be found via
+`ss -tlnp`/`lsof`, not `ps aux`, three separate times; a duplicate non-watch `worker.mjs` was found
+double-consuming the same Redis queue; and `npm run db:migrate` is broken for a pre-existing,
+Apollo-unrelated reason (migration `0004`'s `chat_role` type exists in the DB without being
+recorded in `drizzle.__drizzle_migrations`) — the Apollo migration was applied by running its SQL
+directly via `psql` instead, but the command stays broken for any future migration until someone
+reconciles the tracking table with real history.
+
 Note: this section lives in `CLAUDE.md` (not `modes/_custom.md`) specifically so it travels with
 `git clone`/Codespaces — `modes/_custom.md` is gitignored (local-machine-only by design, see its
 own header), which defeats the point of "read this automatically on a fresh clone." The tradeoff:
