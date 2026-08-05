@@ -43,6 +43,13 @@
       "when": 1785840325287,
       "tag": "0005_big_mentor",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1785937706836,
+      "tag": "0006_last_klaw",
+      "breakpoints": true
     }
   ]
 }

@@ -66,6 +66,8 @@ export const chatRoleEnum = pgEnum('chat_role', ['user', 'assistant']);
 // baseUrl, not a fourth provider implementation — see D10).
 export const llmProviderEnum = pgEnum('llm_provider', ['anthropic_hosted', 'anthropic', 'gemini', 'openai_compatible']);
 
+export const contactSourceEnum = pgEnum('contact_source', ['apollo', 'manual']);
+
 // ── users ────────────────────────────────────────────────────────────────
 // Doubles as better-auth's `user` model (see ../auth.mjs) — name/emailVerified/
 // image are better-auth's required fields, remapped onto this table via
@@ -138,6 +140,19 @@ export const llmCredentials = pgTable('llm_credentials', {
 }, (t) => ({
   userProviderUnique: uniqueIndex('llm_credentials_user_provider_unique').on(t.userId, t.provider),
 }));
+
+// ── apollo_credentials ───────────────────────────────────────────────────
+// Bring-your-own-key storage for the Apollo.io contact-lookup integration
+// (docs/superpowers/specs/2026-08-05-apollo-contacto-integration-design.md).
+// One row per user, no provider column — unlike llm_credentials there is
+// only one provider here. Reuses modules/llm/crypto.mjs's encrypt/decrypt
+// verbatim (same CREDENTIALS_ENCRYPTION_KEY, no new secret to provision).
+export const apolloCredentials = pgTable('apollo_credentials', {
+  userId: uuid('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
+  encryptedApiKey: text('encrypted_api_key').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
 
 // ── sessions / accounts / verifications (better-auth) ──────────────────────
 // Standard better-auth schema (id/userId/token/... field lists per its docs),
@@ -346,6 +361,32 @@ export const applyAnalyses = pgTable('apply_analyses', {
   jobIdx: uniqueIndex('apply_analyses_job_unique').on(t.jobId),
 }));
 
+// ── contact_lookups ──────────────────────────────────────────────────────
+// One row per (user, application) — the recruiter contact Apollo found (if
+// any) for that application's company, plus both drafted messages, so the
+// UI never has to re-trigger the (credit-consuming) Apollo call just to
+// redisplay them. Upsert-on-applicationId, same "re-running replaces the
+// prior result" pattern as apply_analyses's upsert-on-jobId — see
+// modules/apply-analysis/repo.mjs. Only ever inserted when Apollo actually
+// found a contact; a failed/no-match/no-quota lookup is never persisted.
+export const contactLookups = pgTable('contact_lookups', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  applicationId: uuid('application_id').notNull().references(() => applications.id, { onDelete: 'cascade' }),
+  name: text('name'),
+  title: text('title'),
+  email: text('email'),
+  emailVerified: boolean('email_verified').notNull().default(false),
+  linkedinUrl: text('linkedin_url'),
+  source: contactSourceEnum('source').notNull().default('apollo'),
+  draftLinkedinMessage: text('draft_linkedin_message'),
+  draftEmailSubject: text('draft_email_subject'),
+  draftEmailBody: text('draft_email_body'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  applicationUnique: uniqueIndex('contact_lookups_application_unique').on(t.applicationId),
+}));
+
 // ── email_events ─────────────────────────────────────────────────────────
 // Outbound digests and inbound recruiter replies (reply-watch.mjs equivalent).
 export const emailEvents = pgTable('email_events', {
@@ -399,4 +440,10 @@ export const applicationsRelations = relations(applications, ({ one, many }) => 
   evaluation: one(evaluations, { fields: [applications.evaluationId], references: [evaluations.id] }),
   documents: many(documents),
   emailEvents: many(emailEvents),
+  contactLookups: many(contactLookups),
+}));
+
+export const contactLookupsRelations = relations(contactLookups, ({ one }) => ({
+  user: one(users, { fields: [contactLookups.userId], references: [users.id] }),
+  application: one(applications, { fields: [contactLookups.applicationId], references: [applications.id] }),
 }));
