@@ -897,7 +897,36 @@ output realmente generato.
 (`modules/applications/repo.mjs`) puntava alla decisione sbagliata (D15 riguarda upload zip/PDF,
 non questa sentinella Drizzle) — corretto a D16, questa voce.
 
-**Gap noti, deferred, non bloccanti (non corretti in questa sessione):**
+**Revisione finale sull'intero branch (dopo Task 11), due bug Important trovati e corretti prima
+del merge — non plan-mandated, bug di integrazione reali visibili solo guardando l'intera feature
+insieme, non nella review scoped di un singolo task:**
+1. `find-contact.mjs`: la chiamata `await callModel({...})` per generare le bozze non era protetta
+   — un fallimento (chiave BYOK LLM invalida, quota esaurita, errore di rete) usciva
+   dall'eccezione fino alla route, che rispondeva un `500` generico **perdendo un contatto Apollo
+   già trovato e già pagato in crediti**, senza persisterlo né restituirlo. Poche righe più sotto
+   esisteva già un commento che spiegava esattamente questo rischio per un fallimento diverso (il
+   parsing JSON della risposta) senza applicare la stessa protezione alla chiamata stessa, che è il
+   fallimento più probabile dei due. Corretto avvolgendo la sola `callModel` in un try/catch che
+   degrada a `drafts: null` mantenendo il salvataggio del contatto — stesso stile della guardia
+   JSON.parse preesistente, verificata con un test reale (`node --test` con
+   `--experimental-test-module-mocks`, `lookupContact` e `callModel` mockati, Postgres reale) che
+   conferma il contatto viene persistito con `drafts: null` invece di far esplodere la richiesta.
+2. `ContactModal.tsx` non mostrava mai `contact.email` o `contact.linkedinUrl` a meno che non
+   esistesse anche una bozza generata — quindi sui due percorsi che il piano stesso prevede come
+   esiti normali (`emailVerified: false`; email verificata ma nessun report di valutazione ancora
+   collegato, quindi bozze intenzionalmente `null`) l'utente vedeva un contatto trovato senza
+   *nulla* di azionabile. Corretto rendendo email (con bottone copia, stesso pattern delle altre
+   righe) e LinkedIn (link cliccabile) sempre visibili, indipendentemente dalle bozze — verificato
+   dal vivo con un vero browser Playwright contro i server di sviluppo reali, con una risposta
+   `POST /contacts/:id` simulata (email verificata + `linkedinUrl` popolato, bozze `null`).
+
+Entrambi fix in un unico commit dopo un'unica review finale (`opus`, il modello più capace
+disponibile, per una revisione di architettura/sicurezza sull'intero branch — non i modelli più
+economici usati per le singole task), poi una singola re-review scoped che ha confermato entrambi
+risolti senza nuove regressioni Critical/Important.
+
+**Gap noti, deferred, non bloccanti — non corretti (elenco completo dopo la revisione finale, che
+ne ha trovati diversi in più oltre ai 2 già notati da Task 11):**
 1. In `ApolloCredentialForm`, un fallimento del fetch iniziale (`GET /me/apollo-credential`, es. un
    vero `401`/`500`) è indistinguibile da "nessuna chiave ancora salvata" — entrambi renderizzano lo
    stato vuoto. Stesso pattern già noto per il form credenziali LLM.
@@ -905,6 +934,55 @@ non questa sentinella Drizzle) — corretto a D16, questa voce.
    su "Trova contatto" di due application diverse potrebbero mostrare il risultato di quella che
    risponde per ultima (i dati restano comunque corretti/non mescolati, solo un ordine di comparsa
    nella UI).
+3. Il catch aggiunto al fix Important #1 sopra non logga l'errore: un fallimento persistente della
+   chiave BYOK LLM, una quota esaurita o un provider down non lasciano più nessun segnale
+   server-side — la risposta (`200, drafts: null`) è indistinguibile da quella legittima "nessun
+   report di valutazione ancora" (vedi gap 5 sotto).
+4. Sempre sul percorso di fallimento del fix #1: il blocco guardrail (`getCanonicalDocument` +
+   `classifySkillGaps`) gira comunque anche quando `callModel` è già fallito, un round-trip DB
+   sprecato — innocuo ma non necessario.
+5. `upsertApolloCredential`/`getDecryptedApolloKey` (`modules/settings/routes.mjs`) non catturano
+   `EncryptionKeyMissingError` come fa invece la route gemella `PUT /llm-credentials/:provider` —
+   un `CREDENTIALS_ENCRYPTION_KEY` mancante produce un `500` generico invece del messaggio
+   azionabile dell'errore stesso.
+6. `find-contact.mjs` non passa mai un `domain` a `lookupContact` — solo `organization_name` in
+   free-text — quindi il ramo `q_organization_domains` di `buildSearchBody` (`apollo-client.mjs`) è
+   morto lato server. Con un solo candidato primario selezionato (`pickPrimaryCandidate` prende
+   `people[0]`, nessuna seconda possibilità), un nome azienda comune rischia di far combaciare la
+   persona sbagliata.
+7. `contact-draft-prompt.mjs` interpola `${contact.name} — ${contact.title}` senza fallback, mentre
+   entrambi i campi sono nullable (`apollo-client.mjs`) — un contatto reale senza nome (esattamente
+   il caso per cui Task 7 è stato corretto) manda al modello la stringa letterale `null — Recruiter
+   at Acme` invece di un fallback leggibile come quello già usato nel modale.
+8. `apollo-client.mjs`: il placeholder `email_not_unlocked@...` di Apollo forza correttamente
+   `emailVerified: false`, ma il placeholder resta salvato verbatim in `email` — innocuo finché
+   nulla rendeva `contact.email` fuori dal blocco bozze, ma dal fix Important #2 sopra quel campo
+   è sempre visibile: da impostare a `null` quando il placeholder viene rilevato.
+9. Nessun segnale distingue una bozza rifiutata dal guardrail anti-fabbricazione (`guard.ok ===
+   false`, violazioni scartate) da una risposta del modello malformata — entrambe producono
+   `drafts: null` senza indicazione del motivo, e `guard.violations` viene scartato invece che
+   loggato.
+10. `find-contact.mjs`: la variabile `application` destrutturata non è mai usata (warning oxlint) —
+    un carattere da correggere, lasciato deliberatamente per non allargare lo scope dei fix.
+11. `server/README.md` documenta le route `/me/apollo-credential` come parte di
+    `modules/contacts/routes.mjs` — in realtà vivono in `modules/settings/routes.mjs` (corretto per
+    architettura, rispecchia `/me/llm-credentials`, ma la prosa del README non lo rifletteva).
+12. `modules/applications/repo.mjs`: la condizione del LEFT JOIN su `contact_lookups` non include
+    `userId` (`eq(contactLookups.applicationId, applications.id)` da solo) — sicuro oggi perché
+    `applications` è single-owner e `contact_lookups.application_id` è unique, ma non è
+    strutturalmente imposto come richiede la regola D1 per una tabella per-utente come
+    `contact_lookups`.
+13. Il limite di 300 caratteri per il messaggio LinkedIn (`contact-draft-prompt.mjs`) è solo
+    un'istruzione nel prompt, senza verifica post-generazione nel codice — a differenza del budget
+    ±5 caratteri del tailoring CV, che è imposto in codice.
+14. `GET /contacts/:applicationId` non viene mai chiamato da `swipe-web/` (il Tracker legge il
+    contatto dal LEFT JOIN di `GET /applications`) — superficie plan-mandated ma mai esercitata,
+    nemmeno nella verifica di Task 11.
+15. `getCanonicalDocument` in `find-contact.mjs` rilancia qualunque errore diverso da
+    `CanonicalDocumentNotFoundError` — un problema DB su quella chiamata sfuggirebbe ancora
+    all'invariante "mai perdere un contatto Apollo già pagato" che il fix Important #1 ha appena
+    chiuso per la chiamata LLM. Stessa classe di rischio, molto meno probabile, non corretta in
+    questa sessione.
 
 ## Decisioni rimandate — stato
 

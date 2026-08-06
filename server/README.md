@@ -142,10 +142,12 @@ Per fermare l'infrastruttura Docker: `npm run infra:down` (i dati restano nei vo
 > src/app.mjs`/`npm run start` invece di `npm run dev`), o un secondo `npm run dev`/`npm run worker`
 > duplicato rimasto attivo da una sessione precedente, ha fatto sembrare fallita una verifica dal
 > vivo (in realtà eseguita contro codice vecchio o contro un processo diverso da quello atteso) **più
-> volte** in sessioni diverse di questo progetto — il caso più denso è documentato nel piano Apollo
-> (`.superpowers/sdd/2026-08-05-apollo-server-contacts/progress.md`), dove è ricomparso 4 volte nello
-> stesso piano, inclusa una volta in cui un implementer ha riportato "verificato dal vivo" con il
-> commit del fix arrivato *dopo* l'avvio del processo che diceva di aver testato. Prima di fidarti di
+> volte** in sessioni diverse di questo progetto — il caso più denso è nel piano Apollo lato
+> server (D16 in `DECISIONS.md`; il ledger di lavorazione del piano è stato cancellato a fine
+> piano per convenzione, la cronologia vive nei messaggi di commit `c9078b7..d1d6992`), dove è
+> ricomparso 4 volte nello stesso piano, inclusa una volta in cui un implementer ha riportato
+> "verificato dal vivo" con il commit del fix arrivato *dopo* l'avvio del processo che diceva di
+> aver testato. Prima di fidarti di
 > qualunque esito di test dal vivo: `ss -tlnp` o `lsof -i:<porta>` per vedere quale PID tiene
 > davvero la porta (mai solo `ps aux`, che mostra processi vivi ma non chi ha vinto il bind), e
 > `ps -p <pid> -o lstart=,cmd=` per confermare che sia un `node --watch src/app.mjs` partito dopo
@@ -1746,8 +1748,10 @@ distinzione).
   il dettaglio: usare il report stesso per il guardrail lo neutralizzava, perché la sua sezione
   "Gaps:" nomina lo skill mancante).
 - **`routes.mjs`** — `GET`/`POST /contacts/:applicationId` (`404` se l'application non esiste o non
-  è dell'utente, stesso pattern di ownership di `modules/applications`), `GET`/`PUT`/
-  `DELETE /me/apollo-credential`.
+  è dell'utente, stesso pattern di ownership di `modules/applications`). Le route
+  `GET`/`PUT`/`DELETE /me/apollo-credential` vivono invece in `modules/settings/routes.mjs`
+  (rispecchia `/me/llm-credentials`, stesso modulo) — non in questo file, nonostante la vicinanza
+  concettuale.
 - **`GET /applications`** estesa con un LEFT JOIN su `contact_lookups` (`contactProjection` in
   `modules/applications/repo.mjs`) — **contiene un bug reale trovato e corretto in Task 7, la stessa
   classe di sentinella Drizzle già nota altrove in questo progetto ma qui su una projection
@@ -1778,6 +1782,23 @@ accesso outbound a internet. La UI ha mostrato esattamente questo ("Nessun conta
 `contact_lookups` (0 righe). **Non verificato:** un percorso `found: true` genuino (nessuna chiave
 Apollo reale disponibile in questo ambiente, stesso limite di ogni altro confine esterno di questo
 progetto) — solo il rifiuto e la meccanica di codice a valle sono stati esercitati dal vivo.
+
+**Revisione finale sull'intero branch (dopo Task 11, prima del push): 2 bug Important trovati e
+corretti, non plan-mandated — visibili solo guardando l'intera feature insieme, non nella review
+scoped di un singolo task.** (1) `find-contact.mjs`'s `callModel(...)` non era protetta da
+try/catch: un fallimento del provider LLM (chiave BYOK invalida, quota, rete) usciva fino alla
+route come `500`, perdendo un contatto Apollo già trovato e già pagato in crediti invece di
+persisterlo con `drafts: null`. Corretto avvolgendo solo quella chiamata, stesso stile della guardia
+JSON.parse preesistente accanto — verificato con un test reale (`node --test`,
+`--experimental-test-module-mocks`, Postgres reale). (2) `ContactModal.tsx` non mostrava mai
+`contact.email`/`contact.linkedinUrl` a meno che non esistesse anche una bozza — sui due percorsi
+dove le bozze sono intenzionalmente `null` (`emailVerified: false`; email verificata ma nessuna
+evaluation ancora collegata) l'utente vedeva un contatto trovato senza nulla di azionabile. Corretto
+rendendo entrambi sempre visibili, verificato dal vivo via Playwright con una risposta
+`POST /contacts/:id` simulata. Vedi D16 in `DECISIONS.md` per il dettaglio completo, inclusi 15 gap
+Minor deferred trovati tra Task 11 e questa revisione finale (nessuno bloccante — asimmetria nei
+messaggi di errore di cifratura, nessun parametro `domain` inviato ad Apollo, interpolazione di
+campi nullable senza fallback nel prompt delle bozze, e altri elencati in D16).
 
 ## Schema del database
 
@@ -2028,9 +2049,14 @@ route reale sopra queste tabelle.
       sparire l'intero oggetto). Verificato end-to-end fino allo stesso confine reale di ogni altro
       modulo (login reale, chiave Apollo deliberatamente invalida salvata via la vera UI, click
       reale su "Trova contatto" → `401` reale restituito da Apollo, `GET /applications` coerente,
-      nessuna riga persistita per un lookup fallito — confermato con query Postgres dirette). **Non
-      verificato:** un percorso `found: true` genuino (nessuna chiave Apollo reale disponibile in
-      questo ambiente) — vedi `modules/contacts` sopra per il dettaglio completo.
+      nessuna riga persistita per un lookup fallito — confermato con query Postgres dirette). **Nella
+      revisione finale sull'intero branch (dopo Task 11), 2 bug Important in più trovati e corretti**
+      prima del push: una `callModel` non protetta poteva far perdere un contatto Apollo già trovato
+      (già pagato in crediti) su un fallimento LLM; il modale del contatto non mostrava mai
+      email/LinkedIn a meno che non esistessero anche le bozze — entrambi corretti, verificati dal
+      vivo, 0 breakage nella re-review. **Non verificato:** un percorso `found: true` genuino
+      (nessuna chiave Apollo reale disponibile in questo ambiente) — vedi `modules/contacts` sopra e
+      D16 in `DECISIONS.md` per il dettaglio completo, inclusi 15 gap Minor deferred non bloccanti.
 - [ ] Tutto il resto: upload HTML oltre a LaTeX (Fase 6, scelta esplicita non ancora ripresa),
       altri vendor ATS oltre Greenhouse e la classe 🟡 ASSISTITO (Fase 7), invio con conferma
       esplicita (Fase 7, mai costruito su questa linea per scelta — D9), deploy di produzione

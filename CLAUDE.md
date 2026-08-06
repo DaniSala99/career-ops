@@ -190,17 +190,51 @@ pushed, but **Task 7 (exposing the contact on `GET /applications` via LEFT JOIN)
 diagnosed-but-unfixed bug**: Drizzle uses a nested projection's first key as its internal
 LEFT-JOIN-match sentinel, and `contactProjection` lists a nullable field (`name`) first, so a real
 Apollo contact with no name currently vanishes entirely instead of showing its (real, verified)
-email. Exact fix and full diagnosis are in `ROADMAP-APP.md` §4 item 11 and this plan's own ledger
-(`.superpowers/sdd/2026-08-05-apollo-server-contacts/progress.md`, intentionally not deleted since
-the plan isn't finished). Frontend tasks (8-10) and final docs (Task 11, a `server/DECISIONS.md`
-D16 entry) haven't started. This session also surfaced three operational lessons worth not
-re-learning: a server process started without `--watch` served stale code and had to be found via
-`ss -tlnp`/`lsof`, not `ps aux`, three separate times; a duplicate non-watch `worker.mjs` was found
-double-consuming the same Redis queue; and `npm run db:migrate` is broken for a pre-existing,
-Apollo-unrelated reason (migration `0004`'s `chat_role` type exists in the DB without being
-recorded in `drizzle.__drizzle_migrations`) — the Apollo migration was applied by running its SQL
-directly via `psql` instead, but the command stays broken for any future migration until someone
-reconciles the tracking table with real history.
+email. Exact fix and full diagnosis were in `ROADMAP-APP.md` §4 item 11 and this plan's own ledger
+(since deleted at plan completion, per convention — see the continuation below). Frontend tasks
+(8-10) and final docs (Task 11, a `server/DECISIONS.md` D16 entry) hadn't started yet. This session
+also surfaced three operational lessons worth not re-learning: a server process started without
+`--watch` served stale code and had to be found via `ss -tlnp`/`lsof`, not `ps aux`, three separate
+times; a duplicate non-watch `worker.mjs` was found double-consuming the same Redis queue; and
+`npm run db:migrate` is broken for a pre-existing, Apollo-unrelated reason (migration `0004`'s
+`chat_role` type exists in the DB without being recorded in `drizzle.__drizzle_migrations`) — the
+Apollo migration was applied by running its SQL directly via `psql` instead, but the command stays
+broken for any future migration until someone reconciles the tracking table with real history.
+
+**The next session resumed this exact plan via `superpowers:subagent-driven-development` and
+finished it, Task 7 through the final whole-branch review, in order.** Task 7's diagnosed fix
+(reorder `contactProjection` so `emailVerified`, the projection's one NOT NULL field, is the first
+key — not `name`) was applied by a fresh implementer, but the controller independently re-verified
+it live rather than trusting the report, and caught **the same stale-`--watch` server bug a fourth
+time**: the process on :3000 had started 25 minutes *before* the fix's own commit, so the
+implementer's "verified live" claim had almost certainly run against pre-fix code. After a proper
+restart, the controller confirmed the fix directly against real Postgres itself (bypassing HTTP)
+before trusting it. Tasks 8-10 (frontend types/queries, an Apollo API-key form in Settings, a
+"Trova contatto" button + `ContactModal` in the Tracker) each shipped literal brief code with real
+gaps their own task reviews caught — Settings silently swallowed save/delete errors, and the
+Tracker's modal didn't actually open on the click that triggered it (a stale-state bug: `entries`
+was never refetched after a successful lookup). Both were plan-mandated (i.e., the plan's own text
+specified the buggy code), so per the skill's rule the controller asked the user which should
+govern each time, rather than deciding unilaterally — both times the answer was to fix, and both
+got a dedicated fix round + scoped re-review. Task 11 ran the first real end-to-end live check
+(login, a deliberately-invalid Apollo key saved via the real UI, a real "Trova contatto" click) and
+reached Apollo's actual API for a real `search_error_401` rejection — the same "reached the real
+external boundary" bar every module in this project is held to — then wrote it all up as D16 in
+`server/DECISIONS.md`. **The final whole-branch review (dispatched on the most capable available
+model, scoped to this plan's own 18 commits rather than `git merge-base main HEAD` — `app-ready` is
+a long-lived branch with ~50 unrelated prior commits from earlier plans, not a fresh feature
+branch) found 2 Important bugs neither task-scoped review could have caught, both genuine
+integration defects rather than anything plan-mandated, so fixed directly without needing to ask:**
+an unguarded LLM call in `find-contact.mjs` that could silently discard an already-found,
+credit-consuming Apollo contact on any provider failure (network, quota, an invalid BYOK key), and
+`ContactModal.tsx` never rendering the found email or LinkedIn URL unless drafts also existed —
+which meant the two paths the plan explicitly designed for (`emailVerified: false`; a verified
+email but no evaluation report yet) showed the user nothing actionable at all. Both fixed in one
+commit, re-verified live, one scoped re-review confirmed zero new regressions. 15 Minor findings
+across the whole plan were deliberately parked rather than fixed — full list in D16 — none judged
+load-bearing enough to block the merge. Plan workspace deleted per the skill's own convention once
+the final review came back clean; the record now lives in the 20 commits (`c9078b7..d1d6992`) and
+in D16.
 
 Note: this section lives in `CLAUDE.md` (not `modes/_custom.md`) specifically so it travels with
 `git clone`/Codespaces — `modes/_custom.md` is gitignored (local-machine-only by design, see its
