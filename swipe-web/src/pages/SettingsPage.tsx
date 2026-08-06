@@ -16,6 +16,7 @@ import {
   saveLlmCredential,
   deleteLlmCredential,
   type LlmCredentialSummary,
+  fetchApolloCredential, saveApolloCredential, deleteApolloCredential, type ApolloCredentialSummary,
 } from '../lib/queries';
 import type { ApplicantProfile, CustomAnswer } from '../lib/queries';
 import { TagListEditor } from '../components/TagListEditor';
@@ -183,6 +184,60 @@ function LlmCredentialForm({
         )}
         {summary && <button type="button" className="link-btn" onClick={del}>Elimina</button>}
       </div>
+    </div>
+  );
+}
+
+function ApolloCredentialForm() {
+  const [summary, setSummary] = useState<ApolloCredentialSummary | null>(null);
+  const [apiKey, setApiKey] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    fetchApolloCredential().then(setSummary).catch(() => setSummary({ hasApiKey: false, updatedAt: null }));
+  }, []);
+
+  async function handleSave() {
+    setSaving(true);
+    try {
+      const updated = await saveApolloCredential(apiKey);
+      setSummary(updated);
+      setApiKey('');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleDelete() {
+    await deleteApolloCredential();
+    setSummary({ hasApiKey: false, updatedAt: null });
+  }
+
+  return (
+    <div className="llm-credential-form">
+      <strong>Apollo.io — ricerca contatti</strong>
+      <p className="cover-letter-form-hint">
+        Opzionale: senza una chiave, il bottone "Trova contatto" non troverà nulla.
+        Chiave gratuita (crediti mensili limitati): app.apollo.io → Settings → API.
+      </p>
+      {summary?.hasApiKey ? (
+        <div className="apply-email-copy-row">
+          <span>Chiave collegata (aggiornata {summary.updatedAt ? new Date(summary.updatedAt).toLocaleDateString() : ''})</span>
+          <button type="button" className="link-btn" onClick={handleDelete}>Rimuovi</button>
+        </div>
+      ) : (
+        <div className="apply-email-copy-row">
+          <input
+            type="password"
+            placeholder="Apollo API key"
+            value={apiKey}
+            onChange={(e) => setApiKey(e.target.value)}
+          />
+          <button type="button" className="link-btn" disabled={saving || !apiKey} onClick={handleSave}>
+            {saving ? 'Salvo…' : 'Salva'}
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -631,6 +686,7 @@ export function SettingsPage() {
     <div className="settings-page">
       <UserPrefsForm />
       <LlmSection />
+      <ApolloCredentialForm />
       <DocumentsSection />
       <ApplicantProfileSection />
       <SearchProfilesSection />
