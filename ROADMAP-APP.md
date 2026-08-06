@@ -168,6 +168,28 @@
 >    7 sopra) invece di investigare. Verificare sempre lo stato reale (query dirette al DB, processi
 >    realmente in ascolto sulla porta) prima di fidarsi di un report che si autodichiara concluso.
 >
+> **Aggiornato in una sessione successiva: il piano server Apollo è stato ripreso e completato
+> (Task 7-11, D16 in `server/DECISIONS.md`).** Task 7 (il bug del LEFT JOIN, sopra) è stato
+> risolto in due round: il primo (riportato come completo da un implementer) ha corretto il
+> controllo di collasso applicativo ma non la causa reale; un secondo implementer ha applicato il
+> fix esatto già diagnosticato (riordinare `contactProjection` mettendo `emailVerified` come prima
+> chiave) — **e lo stesso identico bug di processo senza `--watch`, con lo stesso implementer che ha
+> riportato "verificato dal vivo" con un commit arrivato DOPO l'avvio del processo che diceva di
+> aver testato, è ricomparso una QUARTA volta nello stesso piano.** Task 8-10 (frontend: tipi/query,
+> form chiave Apollo in Impostazioni, bottone "Trova contatto" + `ContactModal.tsx` nel Tracker)
+> completati con due round di fix umano-arbitrati (un modale che non si apriva al primo click
+> riuscito, un fetch delle credenziali senza gestione errori). **Task 11 (questa voce)**: verifica
+> dal vivo end-to-end — dopo aver confermato/ripulito i processi server (un processo backend
+> stantio da una `npm run dev` precedente, mai arrivato a occupare la porta ma terminato per
+> pulizia) — login reale, chiave Apollo deliberatamente invalida salvata via la vera UI, click
+> reale su "Trova contatto" su un'application reale con evaluation → un `401` reale restituito da
+> Apollo stesso (`{"found":false,"reason":"search_error_401"}`), stesso standard di verifica di
+> ogni altro confine esterno di questo progetto (Anthropic, Resend, Google OAuth). Vedi D16 in
+> `server/DECISIONS.md` e `modules/contacts` in `server/README.md` per il dettaglio completo,
+> incluso cosa resta non verificato (un percorso `found: true` genuino, nessuna chiave Apollo reale
+> disponibile in questo ambiente) e i 2 gap deferred (fetch-fallimento indistinguibile da "nessuna
+> chiave", `foundContact` non keyed per application).
+>
 > **Aggiornalo, non duplicarlo:** i dettagli di verifica end-to-end vivono nei rispettivi
 > `server/README.md` / `swipe-web/README.md` / `server/DECISIONS.md` — qui c'è solo la sintesi
 > con i pointer. Se scopri un dettaglio nuovo, aggiorna il README del modulo e poi rifletti qui
@@ -186,6 +208,7 @@
 | **Fase 6** — tailoring documenti | 🟢 rifatta e completa nella nuova forma (D8) **+ chat per-application recuperata via merge** | **Pivot importante nella stessa giornata:** la versione precedente di questa riga (generazione da zero via LLM, D6) è stata rimossa su richiesta esplicita e non negoziabile dell'utente — il sistema non deve mai generare un CV/cover letter da zero. Ricostruita da capo come "upload + tailoring in place" (D8 in `DECISIONS.md`): l'utente carica il proprio `.tex` (CV singolo file, cover letter bundle a 3 file `main.tex`+`info.tex`+`body.tex`), il sistema patcha solo la prosa estratta per ogni application, riusando **esattamente** la meccanica già validata dalla CLI (`modes/latex-tex.md`/`modes/cover-letter-tex.md`, `lib/latex-content.mjs`/`lib/letter-content.mjs`, invariati). Verificato in due metà: upload multipart reale + estrazione slot/manifest + budget di ±5 caratteri + guardrail anti-fabbricazione + `applyPatches`/`applyLetterPatches` tutti verificati con dati reali/sintetici (incluso il guardrail che cattura una fabbricazione iniettata di proposito), fallimento onesto della compilazione (nessun motore LaTeX in questo ambiente); HTTP reale fino allo stesso confine Anthropic (`401`) per entrambi i percorsi; UI (upload in Settings, due pulsanti indipendenti nel Tracker) verificata con Playwright reale, tranne l'interazione di selezione file (limite dello strumento di automazione browser, non del codice). **Vista diff prima/dopo aggiunta nella stessa continuazione:** `GET /cv/canonical`/`GET /cover-letter/canonical` + `DiffModal.tsx` (libreria `diff`/jsdiff, `diffLines`) confrontano canonico vs tailorizzato, verificato con un browser reale. **Chat per-application recuperata via merge** (D11.3/D12 in `DECISIONS.md`): un livello conversazionale aggiuntivo per application (`modules/chat/`), le cui azioni "rigenera CV"/"rigenera cover letter" ora chiamano le stesse funzioni D8 (non più le funzioni da-zero della linea originale) — non riverificato dal vivo in questa forma fusa. | Solo LaTeX (nessun HTML, scelta esplicita, D8) — unico gap ancora davvero aperto. **Chiuso nella continuazione del 2026-08-03:** con un account nuovo reale, la vera chiave Gemini dell'utente, e un motore LaTeX reale disponibile in questo ambiente (`tectonic`), sia il CV sia la cover letter hanno raggiunto per la prima volta una compilazione riuscita (`compiled: true`), PDF scaricati e ispezionati visivamente. Un vero bug trovato così (non da un test automatico) e corretto: il campo "greeting" duplicava il destinatario ("Dear Hiring Team, Hiring Team,") per una prompt poco chiara — vedi `server/DECISIONS.md`. **Chiuso in una sessione successiva (D15):** upload zip (progetto LaTeX completo con asset fratelli, CV e cover letter) + PDF-as-is per la cover letter (mirror del CV), con guardia decompression-bomb e passthrough 413 aggiunti da una revisione finale. **Chiuso in questa sessione:** la compilazione con asset fratelli, mai riuscita davvero nella sessione originale (due fixture di test minimali avevano fallito onestamente) — verificata questa volta con un fixture reale, PDF a 1 pagina prodotto, asset fratello confermato copiato; nel farlo, trovato e corretto un bug reale nel dispatcher multi-LLM (D13): un nome-modello Gemini veniva silenziosamente passato a ogni chiamata Anthropic reale di un utente `anthropic_hosted` quando l'env var legacy `LLM_PROVIDER=gemini` (D10) era impostato. Minore e rimandato: il conteggio pagine risulta sempre 0 con `tectonic` (bug di parsing, non affligge il length-gate né è mai mostrato in UI). |
 | **Fase 7** — one-click apply | 🟡 iniziata, scope ridotto (D9) | Deciso esplicitamente con l'utente: solo compilazione + anteprima del modulo reale, **mai invio automatico** — la superficie di rischio (siti di terze parti reali) è qualitativamente diversa da tutto il resto costruito finora. Nuovo `modules/applicant-profile` (dati form-filling mai scritti da un LLM) + `modules/apply` (`field-inspector.mjs` per-campo, `field-mapper.mjs` puro zero-LLM — mai un valore indovinato per select/radio/checkbox, `run-prepare.mjs`). Gate rigido su `apply_analyses.mode === 'auto'`. Verificato dal vivo contro una vera offerta Anthropic su Greenhouse (classificazione forzata ad `auto` per il test): 28 campi reali, 6 compilati correttamente (incl. una risposta standard abbinata a una vera domanda aperta), 22 lasciati vuoti con ragione specifica (mai un menu a tendina toccato, mai il token reCAPTCHA avvicinato), screenshot reale (1280×5449px). UI (Impostazioni + Tracker) verificata con browser reale. **Un `modules/apply-execute` con submit reale, costruito sul branch recuperato, non è stato integrato** — contraddice questa riga's "mai invio automatico" (D9); vedi `DECISIONS.md`'s D14. | Invio (per scelta esplicita, non ancora costruito), testato solo su Greenhouse, nessun retry/correzione assistita per un campo saltato |
 | **Fase 9** — hardening/deploy | ⬜ non iniziata | — | Tutto |
+| **Ricerca contatti Apollo.io** (`contacto` — non mappata a una fase numerata, estende il mode CLI esistente) | ✅ completa (CLI + server + `swipe-web/`) | D16 in `server/DECISIONS.md`; verificato dal vivo end-to-end (login reale, chiave Apollo deliberatamente invalida via la vera UI, `401` reale restituito da Apollo su un click reale di "Trova contatto", `GET /applications` coerente) — vedi anche `docs/superpowers/plans/2026-08-05-apollo-server-contacts.md` e `docs/superpowers/plans/2026-08-05-apollo-cli-contacto.md` | Un percorso `found: true` genuino (nessuna chiave Apollo reale in questo ambiente); i 2 gap deferred elencati al punto 11 di §4 sotto |
 
 **Deviazione dal piano originale, intenzionale:** Fase 8 (tracker) è stata costruita subito dopo
 Fase 3b invece che dopo Fase 5/6 come suggeriva l'ordine "MVP" del piano originale (vedi git
@@ -440,34 +463,24 @@ alla luce di cosa è stato fatto:
    indipendente, mai un CV/cover letter). **Non ancora verificato dal vivo su un job reale con
    email come canale organico**, né riverificato in questa forma fusa.
 10. **Fase 9 — hardening/deploy**, incluso **Hosting** (l'unica "decisione rimandata" ancora aperta).
-11. 🟡 **Ricerca contatti Apollo.io per `contacto` — piano CLI fatto, piano server fermato a metà
-    (2026-08-05).** Vedi il blockquote in cima a questo documento per il dettaglio completo.
-    **Primo passo per riprendere, nell'ordine:**
-    - **Task 7 (bug aperto, priorità prima di tutto il resto):** in
-      `server/src/modules/applications/repo.mjs`, riordina la costante `contactProjection` (module-
-      level) mettendo `emailVerified: contactLookups.emailVerified` come PRIMA chiave dell'oggetto,
-      prima di `name`/`title`/`email`/ecc. Drizzle usa la prima chiave di una projection annidata
-      come sentinella interna per "questo LEFT JOIN ha trovato una riga", indipendentemente da
-      qualsiasi controllo di collasso scritto nell'applicazione — con `name` (nullable) in prima
-      posizione, un contatto Apollo reale senza nome (`parseEnrichedContact`'s `name: person.name
-      ?? null`) sparisce del tutto anche se `emailVerified`/`email` sono popolati. Verificato con
-      query dirette a Postgres, sia il caso "match con nome nullo" sia il caso "nessun match
-      genuino" — entrambi corretti una volta riordinata la projection. Il controllo di collasso
-      esistente (`row.contact.emailVerified === null`) resta invariato, diventa solo ridondanza
-      difensiva innocua. Stessa modifica in ENTRAMBE le funzioni (`getApplicationWithJob` e
-      `listApplicationsWithJobs`).
-    - Poi Task 8-10 (frontend: tipi/query, form chiave Apollo in Settings, bottone "Trova
-      contatto" + modale nel Tracker) e Task 11 (verifica end-to-end + `server/DECISIONS.md` D16 +
-      aggiornamento di questo file e di `server/README.md`) — vedi
-      `docs/superpowers/plans/2026-08-05-apollo-server-contacts.md` per il testo completo di ogni
-      task, e riprendi con `superpowers:subagent-driven-development` sullo stesso piano (il ledger
-      in `.superpowers/sdd/2026-08-05-apollo-server-contacts/progress.md` ha lo stato esatto di
-      dove ci si è fermati — leggilo prima di ridispacciare qualsiasi task).
-    - Prima di fidarsi di QUALSIASI verifica dal vivo in questa continuazione: confermare con
-      `ss -tlnp`/`lsof -i:3000` che il server sia partito con `npm run dev` (mai un `node
-      src/app.mjs` nudo — vedi le tre lezioni operative nel blockquote sopra), e considerare di
-      riconciliare `npm run db:migrate` (rotto per un motivo preesistente, non-Apollo — vedi sopra)
-      prima che serva per una migrazione futura.
+11. ✅ **Ricerca contatti Apollo.io per `contacto` — piano CLI e piano server entrambi completi**
+    (D16 in `server/DECISIONS.md`). Vedi il blockquote in cima a questo documento per il dettaglio
+    completo di come il piano server (fermato a metà il 2026-08-05, Task 1-6) è stato ripreso e
+    chiuso: Task 7 (il bug del LEFT JOIN — `contactProjection` riordinata mettendo `emailVerified`
+    come prima chiave, la sentinella Drizzle su cui si basa il rilevamento "match trovato" di un
+    LEFT JOIN annidato), Task 8-10 (frontend: tipi/query, form chiave Apollo in Impostazioni,
+    bottone "Trova contatto" + `ContactModal.tsx` nel Tracker, con due bug auto-scoperti e
+    corretti), Task 11 (verifica end-to-end dal vivo — login reale, chiave Apollo deliberatamente
+    invalida via la vera UI, `401` reale restituito da Apollo stesso su un click reale di "Trova
+    contatto"). Vedi `docs/superpowers/plans/2026-08-05-apollo-server-contacts.md` e
+    `docs/superpowers/plans/2026-08-05-apollo-cli-contacto.md` per il testo completo dei due piani,
+    `server/DECISIONS.md`'s D16 e `server/README.md`'s `modules/contacts` per il dettaglio di
+    verifica completo. **Resta non verificato:** un percorso `found: true` genuino (nessuna chiave
+    Apollo reale disponibile in questo ambiente, stesso limite di ogni altro confine esterno di
+    questo progetto). **Gap deferred, non bloccanti:** un fallimento del fetch iniziale delle
+    credenziali Apollo in Impostazioni è indistinguibile da "nessuna chiave salvata"; `foundContact`
+    nel Tracker non è keyed per application (click rapidi su due application diverse potrebbero
+    mostrare il risultato di quella che risponde per ultima).
 
 **Esplicitamente escluso, non un "non ancora" (D11.1, recuperata via merge — D14):** collegare
 l'account personale dell'utente a LinkedIn/Indeed per la ricerca (login/scraping/automazione su

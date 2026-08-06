@@ -137,6 +137,31 @@ Per fermare l'infrastruttura Docker: `npm run infra:down` (i dati restano nei vo
 > cartella al PATH utente da Windows (Impostazioni → Variabili d'ambiente) o, per una singola
 > sessione PowerShell: `$env:PATH = "$env:LOCALAPPDATA\Programs\DockerDesktop\resources\bin;$env:PATH"`.
 
+> **Nota operativa permanente — verifica SEMPRE quale processo tiene davvero la porta prima di
+> fidarti di un test dal vivo.** Un processo backend senza `--watch` (avviato con `node
+> src/app.mjs`/`npm run start` invece di `npm run dev`), o un secondo `npm run dev`/`npm run worker`
+> duplicato rimasto attivo da una sessione precedente, ha fatto sembrare fallita una verifica dal
+> vivo (in realtà eseguita contro codice vecchio o contro un processo diverso da quello atteso) **più
+> volte** in sessioni diverse di questo progetto — il caso più denso è documentato nel piano Apollo
+> (`.superpowers/sdd/2026-08-05-apollo-server-contacts/progress.md`), dove è ricomparso 4 volte nello
+> stesso piano, inclusa una volta in cui un implementer ha riportato "verificato dal vivo" con il
+> commit del fix arrivato *dopo* l'avvio del processo che diceva di aver testato. Prima di fidarti di
+> qualunque esito di test dal vivo: `ss -tlnp` o `lsof -i:<porta>` per vedere quale PID tiene
+> davvero la porta (mai solo `ps aux`, che mostra processi vivi ma non chi ha vinto il bind), e
+> `ps -p <pid> -o lstart=,cmd=` per confermare che sia un `node --watch src/app.mjs` partito dopo
+> l'ultima modifica di codice — non un processo più vecchio, e non un secondo worker duplicato che
+> consuma la stessa coda Redis in parallelo (trovato anche questo, almeno una volta).
+>
+> **`npm run db:migrate` è rotto in questo ambiente, per un motivo preesistente non legato a nessuna
+> feature specifica** (scoperto nel Task 1 del piano Apollo): la migration `0004_lush_epoch`
+> (`CREATE TYPE chat_role`) fallisce con "already exists" perché quel tipo esiste già nel database
+> senza essere mai stato registrato in `drizzle.__drizzle_migrations` — un disallineamento storico
+> tra lo stato reale del DB e la tabella di tracking di `drizzle-kit`. Ogni migration successiva
+> (inclusa `0006_last_klaw.sql` di questo piano) va applicata **manualmente** via `psql`/
+> `docker exec ... psql` finché qualcuno non riconcilia la tabella di tracking con la storia reale
+> delle migration — non un problema del codice di `schema.mjs` o dei file di migration stessi, che
+> restano corretti.
+
 ## Struttura
 
 ```
@@ -1697,6 +1722,63 @@ Greenhouse reale (dietro un secondo endpoint `POST .../submit`, come "gate umano
 in-app). Contraddice direttamente D9 sopra — che resta l'unico modulo Fase 7 in vigore su questa
 linea: **nessuna route che clicchi un bottone di invio su un sito reale esiste in questo backend.**
 
+### `modules/contacts` — ricerca contatti via Apollo.io (`contacto`, D16)
+
+Risponde al bottone "Trova contatto" nel Tracker: trova un recruiter/hiring-manager reale per
+un'application, via Apollo.io (BYOK, non un servizio hosted condiviso) — deliberatamente distinto
+dall'automazione LinkedIn/Indeed esclusa esplicitamente in D11.1 (vedi D16 in `DECISIONS.md` per la
+distinzione).
+
+- **`apollo-client.mjs`** — People Search poi Email Enrichment (al massimo 2 chiamate Apollo per
+  lookup, solo per il candidato scelto), mai un'eccezione per "nessun risultato" (sempre
+  `{contact: null, reason}` — `network_error`/`quota_exceeded`/`search_error_<status>`/
+  `enrich_error_<status>`/`no_match`/`invalid_response`). Solo lo stato Apollo `'verified'` conta
+  come email realmente utilizzabile (`parseEnrichedContact`), stessa regola già in vigore lato CLI
+  (`apollo-lookup.mjs`).
+- **`repo.mjs`** — CRUD BYOK su `apollo_credentials` (chiave cifrata AES-256-GCM, PK su `userId`,
+  stesso pattern di storage di `modules/llm`) + upsert su `contact_lookups` (unico per
+  `applicationId` — rieseguire il lookup sovrascrive il precedente).
+- **`contact-draft-prompt.mjs` + `find-contact.mjs`** — orchestrazione: nessuna chiave salvata →
+  `{found: false, reason: 'no_apollo_key'}` senza chiamare Apollo; un lookup riuscito con email
+  verificata genera anche una bozza di messaggio LinkedIn + email, ancorata al report di valutazione
+  dell'application per il contenuto ma con il guardrail anti-fabbricazione ancorato al **CV
+  canonico** (bug plan-mandated trovato in review e corretto prima del primo commit — vedi D16 per
+  il dettaglio: usare il report stesso per il guardrail lo neutralizzava, perché la sua sezione
+  "Gaps:" nomina lo skill mancante).
+- **`routes.mjs`** — `GET`/`POST /contacts/:applicationId` (`404` se l'application non esiste o non
+  è dell'utente, stesso pattern di ownership di `modules/applications`), `GET`/`PUT`/
+  `DELETE /me/apollo-credential`.
+- **`GET /applications`** estesa con un LEFT JOIN su `contact_lookups` (`contactProjection` in
+  `modules/applications/repo.mjs`) — **contiene un bug reale trovato e corretto in Task 7, la stessa
+  classe di sentinella Drizzle già nota altrove in questo progetto ma qui su una projection
+  annidata**: Drizzle usa la PRIMA chiave dell'oggetto di projection come sentinella interna per "il
+  LEFT JOIN ha trovato una riga" — con `name` (nullable) in prima posizione, un contatto Apollo
+  reale senza nome faceva sparire l'intero oggetto `contact`, incluse email/linkedinUrl popolate.
+  Fix: `emailVerified` (l'unico campo NOT NULL della projection) spostato come prima chiave — vedi
+  D16 in `DECISIONS.md` per la diagnosi completa, inclusa una spiegazione errata ("limite di
+  Drizzle") data da un primo tentativo di fix e scartata dopo verifica diretta contro Postgres.
+
+```bash
+curl -b session.txt -X PUT http://localhost:3000/me/apollo-credential -d '{"apiKey":"..."}'
+curl -b session.txt -X POST http://localhost:3000/contacts/<applicationId>
+# {"found":false,"reason":"search_error_401"}   — chiave invalida, confine reale Apollo raggiunto
+```
+
+**Verificato dal vivo in questa sessione (Task 11), stesso standard di verifica di ogni altro
+modulo di questo progetto — fino al confine reale, non un mock:** login reale come
+`dev@career-ops.local`, una chiave Apollo deliberatamente invalida salvata via la vera UI di
+Impostazioni (`PUT /me/apollo-credential` → `200`, riga confermata con una query Postgres diretta),
+click reale su "Trova contatto" (browser Chromium reale via Playwright) sull'application Hume AI
+(con un'evaluation reale collegata) → `POST /contacts/:applicationId` → `200`,
+`{"found": false, "reason": "search_error_401"}` — un `401` reale restituito da Apollo stesso (non
+un errore di rete), la prova che la richiesta ha raggiunto davvero l'API reale e che l'ambiente ha
+accesso outbound a internet. La UI ha mostrato esattamente questo ("Nessun contatto trovato
+(search_error_401)"); `GET /applications` ha confermato `contact: null` per quell'application
+(coerente — un lookup fallito non viene mai persistito), riconfermato con una query diretta su
+`contact_lookups` (0 righe). **Non verificato:** un percorso `found: true` genuino (nessuna chiave
+Apollo reale disponibile in questo ambiente, stesso limite di ogni altro confine esterno di questo
+progetto) — solo il rifiuto e la meccanica di codice a valle sono stati esercitati dal vivo.
+
 ## Schema del database
 
 Tabelle principali (dettagli e motivazioni nei commenti di `src/db/schema.mjs`):
@@ -1715,6 +1797,8 @@ Tabelle principali (dettagli e motivazioni nei commenti di `src/db/schema.mjs`):
 | `apply_executions` | sì | nuovo — tentativi di one-click apply (Fase 7 v1 — `modules/apply-execute`) |
 | `llm_credentials` | sì | nuovo — credenziali BYOK cifrate at-rest (multi-LLM — `modules/llm`) |
 | `email_events` | sì | digest inviati + risposte classificate — `modules/mail` + `modules/gmail` (Fase 3/3b) |
+| `apollo_credentials` | sì | nuovo — chiave Apollo.io BYOK cifrata at-rest (ricerca contatti — `modules/contacts`, D16) |
+| `contact_lookups` | sì (per application) | nuovo — un contatto Apollo salvato per `applicationId`, con bozze LinkedIn/email (`modules/contacts`, D16) |
 
 **Regola non negoziabile (D1):** ogni query su una tabella per-utente filtra sempre per `user_id`.
 Non esistono ancora test automatici che lo verifichino — vanno aggiunti prima di esporre qualunque
@@ -1934,6 +2018,19 @@ route reale sopra queste tabelle.
       password sbagliata). **Non ancora fatto:** tutto il resto della Fase 9 (deploy reale,
       dominio/HTTPS proprio, hardening di produzione, osservabilità) — questo resta scope futuro,
       non necessario per un test personale da Codespace.
+- [x] **Ricerca contatti Apollo.io per il mode `contacto` aggiunta** (D16 in `DECISIONS.md`,
+      `modules/contacts`): BYOK Apollo (People Search + Email Enrichment), bottone "Trova contatto"
+      nel Tracker + form chiave in Impostazioni, `GET /applications` esteso col contatto via LEFT
+      JOIN. Nel farlo: un bug plan-mandated corretto prima del primo commit (il guardrail
+      anti-fabbricazione della bozza doveva ancorarsi al CV canonico, non al report di valutazione),
+      e un bug reale in Task 7 (stessa classe di sentinella Drizzle su una projection annidata già
+      nota altrove in questo file, qui su `contactProjection` — un contatto reale senza nome faceva
+      sparire l'intero oggetto). Verificato end-to-end fino allo stesso confine reale di ogni altro
+      modulo (login reale, chiave Apollo deliberatamente invalida salvata via la vera UI, click
+      reale su "Trova contatto" → `401` reale restituito da Apollo, `GET /applications` coerente,
+      nessuna riga persistita per un lookup fallito — confermato con query Postgres dirette). **Non
+      verificato:** un percorso `found: true` genuino (nessuna chiave Apollo reale disponibile in
+      questo ambiente) — vedi `modules/contacts` sopra per il dettaglio completo.
 - [ ] Tutto il resto: upload HTML oltre a LaTeX (Fase 6, scelta esplicita non ancora ripresa),
       altri vendor ATS oltre Greenhouse e la classe 🟡 ASSISTITO (Fase 7), invio con conferma
       esplicita (Fase 7, mai costruito su questa linea per scelta — D9), deploy di produzione

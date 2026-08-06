@@ -794,6 +794,118 @@ object stream (`ObjStm`, confermato con `strings`). Non affligge il length-gate 
 frontend — solo un campo informativo API oggi silenziosamente sbagliato. Dettaglio completo in
 `server/README.md`.
 
+## D16 — Apollo.io per la ricerca contatti (`contacto`), non automazione LinkedIn
+
+**Contesto:** dopo D15, una nuova feature — trovare un contatto reale (recruiter/hiring manager) a
+cui rivolgersi per un'application tracciata — è stata brainstormata
+(`docs/superpowers/specs/2026-08-05-apollo-contacto-integration-design.md`) e pianificata in due
+piani indipendenti eseguiti via `superpowers:subagent-driven-development`: uno per la CLI
+(`docs/superpowers/plans/2026-08-05-apollo-cli-contacto.md`, completo e pushato nella stessa
+sessione — `apollo-lookup.mjs` integrato nel mode `contacto` esistente) e uno per il server
+(`docs/superpowers/plans/2026-08-05-apollo-server-contacts.md`, 11 task), oggetto di questa voce.
+
+**Decisione: Apollo.io, non automazione LinkedIn/Indeed.** D11.1 aveva già escluso qualsiasi login/
+scraping su un account LinkedIn/Indeed personale dell'utente (rischio di ban account, gestito lato
+server). Apollo.io è una via strutturalmente diversa — un'API di terze parti con la propria chiave
+BYOK (stesso pattern di storage cifrato at-rest di `modules/llm`, D13), mai le credenziali personali
+dell'utente su un sito di terzi. Questa distinzione è esplicita: **D16 non riapre D11.1**, ne resta
+un'implementazione conforme.
+
+**Cosa è stato costruito:** schema (`apollo_credentials` — chiave per-utente cifrata AES-256-GCM,
+PK su `userId`; `contact_lookups` — un contatto salvato per application, upsert su `applicationId`);
+`modules/contacts/apollo-client.mjs` (People Search poi Email Enrichment, al massimo 2 chiamate
+Apollo per lookup, mai un'eccezione per "nessun risultato" — sempre `{contact: null, reason}`, solo
+lo stato Apollo `'verified'` trattato come email realmente utilizzabile, stessa regola già scritta
+lato CLI in `apollo-lookup.mjs`); `modules/contacts/repo.mjs` (BYOK get/upsert/delete); routes
+`/me/apollo-credential` (GET/PUT/DELETE) e `/contacts/:applicationId` (GET/POST,
+`find-contact.mjs`); `GET /applications` estesa con un LEFT JOIN su `contact_lookups`
+(`contactProjection` in `modules/applications/repo.mjs`).
+
+**Un bug plan-mandated trovato in review e corretto prima del primo commit (Task 5):** la bozza
+LinkedIn/email generata da `contact-draft-prompt.mjs` deve restare ancorata al **CV canonico**
+dell'utente per il guardrail anti-fabbricazione — non al report di valutazione. La formulazione
+originale del piano passava `evaluation.reportMarkdown` a `classifySkillGaps`, il che neutralizza
+il guardrail: la sezione "Gaps:" del report stesso nomina lo skill mancante, quindi
+`skillMentionedInText` lo classificava come "esistente/supportato" — esattamente al contrario per
+gli skill a rischio più alto. Corretto riusando lo stesso pattern già in
+`run-cover-letter-tailor.mjs` (`getCanonicalDocument` + guardia `CanonicalDocumentNotFoundError` +
+guardia contenuto-nullo per un CV canonico `pdf_uploaded`). Il report di valutazione resta l'UNICA
+fonte di contenuto per la bozza stessa — solo il guardrail è stato spostato sul CV.
+
+**Un bug reale, non ipotetico, trovato e corretto in Task 7 — la stessa sentinella Drizzle già
+documentata altrove in questo file per gli array jsonb, ma qui su una projection annidata:**
+`getApplicationWithJob`/`listApplicationsWithJobs` usano `.select({contact: {...}})` per un LEFT
+JOIN opzionale. Drizzle ORM usa la **prima chiave** di quell'oggetto di projection come sentinella
+interna per "questo LEFT JOIN ha trovato una riga" — indipendentemente da qualsiasi controllo di
+collasso scritto a valle nell'applicazione. La prima stesura di `contactProjection` metteva `name`
+per prima (colonna nullable), quindi un contatto Apollo reale trovato ma senza nome
+(`parseEnrichedContact`'s `name: person.name ?? null`) faceva collassare l'**intero** oggetto
+`contact` a `null` — anche con `emailVerified`/`email` realmente popolati — prima che qualsiasi
+controllo applicativo potesse intervenire. **Diagnosi e fix, in due round:** il primo round (review
+di Task 7) aveva corretto il controllo di collasso applicativo (`row.contact.name === null` →
+`row.contact.emailVerified === null`, l'unico campo NOT NULL della projection) — necessario ma non
+sufficiente, perché Drizzle collassa l'oggetto PRIMA che quel controllo giri. Un implementer del
+primo round di fix ha riportato successo attribuendo il problema residuo a un vago "limite di
+Drizzle... fuori scope" — **non verificato, si è rivelato falso**: il controller ha isolato la causa
+esatta con uno script diretto contro Postgres (bypassando l'HTTP), confermato riordinando
+`contactProjection` per mettere `emailVerified` come prima chiave. Fix applicato in un secondo round
+(`contactProjection`'s ordine campi, entrambe le funzioni), riverificato con query dirette (un
+match con `name = NULL` ora popolato correttamente; un'application senza contatto ancora `null`
+correttamente). **Promemoria da questo episodio:** un implementer che attribuisce un fallimento
+osservato a un "limite noto della libreria" senza citare una fonte verificabile va trattato come
+un'ipotesi da controllare, non un fatto — esattamente la stessa lezione già scritta altrove in
+questo file per report "ad alta confidenza" su comandi che in realtà erano falliti.
+
+**Frontend (`swipe-web/`):** `ApolloCredentialForm` in Impostazioni (BYOK, stessa forma UI del
+resto delle credenziali LLM); bottone "Trova contatto"/"Aggiorna contatto" + `ContactModal.tsx` nel
+Tracker. Due bug auto-scoperti e corretti nello stesso giro (Task 10): il modale non si apriva al
+primo click riuscito (`runFindContact` leggeva un `entries` non ancora ricaricato invece del
+risultato appena arrivato — corretto con uno state dedicato `foundContact` derivato direttamente
+dalla risposta), e mancava un `catch` sul lookup (unico handler della pagina senza gestione errori,
+rispetto a `runTailor`/`runPrepareApplication`/`generateApplyEmail`).
+
+**Verificato dal vivo in questa sessione (Task 11), fino allo stesso confine reale di ogni altro
+modulo di questo progetto — non solo per costruzione:** con Postgres/Redis reali e i server di
+sviluppo confermati sani (`ss -tlnp`/`lsof -i:3000`/`lsof -i:5173`, un processo ciascuno; un secondo
+processo backend stantio da una `npm run dev` precedente — mai arrivato a occupare la porta, quindi
+mai servito risposte stantie, ma comunque terminato per pulizia) — login reale come
+`dev@career-ops.local`, salvataggio di una chiave Apollo deliberatamente invalida via la vera UI di
+Impostazioni (`PUT /me/apollo-credential` → `200`, riga reale confermata con una query Postgres
+diretta), click reale su "Trova contatto" sull'application Hume AI (`9030d3b5-...`, con
+un'evaluation reale) in un vero browser Chromium via Playwright. **Osservato, non presunto:**
+`POST /contacts/:applicationId` → `200`, `{"found": false, "reason": "search_error_401"}` — la
+prova che la richiesta ha raggiunto davvero l'API reale di Apollo e ha ricevuto un rifiuto reale
+(401 di Apollo per chiave non valida, non un errore di rete), stesso standard di verifica già usato
+per Anthropic (`401`), Resend (`validation_error`) e Google OAuth in questo progetto. Questo
+conferma anche che l'ambiente ha accesso outbound reale a internet. La UI ha mostrato esattamente
+questo risultato ("Nessun contatto trovato (search_error_401)", bottone rimasto "Trova contatto");
+`GET /applications` ha confermato `contact: null` per quella application, coerente con la regola
+documentata "un lookup fallito non viene mai persistito" — confermato anche con una query diretta
+su `contact_lookups` (0 righe). La chiave di test e la riga di credenziale sono state rimosse a fine
+verifica, lasciando l'utente di sviluppo pulito.
+
+**Non verificato in questo ambiente (nessuna chiave Apollo reale disponibile, stessa limitazione di
+ogni altro confine esterno di questo progetto):** un percorso `found: true` genuino — un contatto
+reale restituito, con nome/email/LinkedIn popolati e (per un'email verificata) le bozze generate da
+`contact-draft-prompt.mjs`. Solo il percorso di rifiuto (`401`/chiave invalida) e la meccanica di
+codice a valle sono stati esercitati dal vivo; la generazione delle bozze stessa è verificata solo
+fino al confine reale del modello LLM configurato (stesso limite di `modules/tailor`), mai con un
+output realmente generato.
+
+**Corretto in questa sessione, non rimandato (banale, un solo commento):** il riferimento
+`server/DECISIONS.md D15` nel commento di `contactProjection`
+(`modules/applications/repo.mjs`) puntava alla decisione sbagliata (D15 riguarda upload zip/PDF,
+non questa sentinella Drizzle) — corretto a D16, questa voce.
+
+**Gap noti, deferred, non bloccanti (non corretti in questa sessione):**
+1. In `ApolloCredentialForm`, un fallimento del fetch iniziale (`GET /me/apollo-credential`, es. un
+   vero `401`/`500`) è indistinguibile da "nessuna chiave ancora salvata" — entrambi renderizzano lo
+   stato vuoto. Stesso pattern già noto per il form credenziali LLM.
+2. Nel Tracker, `foundContact` è un unico stato condiviso, non keyed per application — click rapidi
+   su "Trova contatto" di due application diverse potrebbero mostrare il risultato di quella che
+   risponde per ultima (i dati restano comunque corretti/non mescolati, solo un ordine di comparsa
+   nella UI).
+
 ## Decisioni rimandate — stato
 
 Le tre righe di questa tabella (scritta prima di iniziare a scrivere codice) sono ora tutte

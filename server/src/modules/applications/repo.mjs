@@ -21,7 +21,7 @@ const applyAnalysisProjection = {
 // key in a nested projection as its sentinel for "did this LEFT JOIN match a
 // row" — if name were first (nullable), Drizzle would collapse the entire
 // contact object to null even when name is null but emailVerified is true.
-// See server/DECISIONS.md D15 and the task 7 fix report.
+// See server/DECISIONS.md D16 and the task 7 fix report.
 const contactProjection = {
   emailVerified: contactLookups.emailVerified,
   name: contactLookups.name,
