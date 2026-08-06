@@ -34,6 +34,22 @@ export function ContactModal({ company, contact, onClose }: Props) {
             {contact.name ?? 'Contatto'} — {contact.title ?? 'ruolo non specificato'}
             {contact.emailVerified ? ' — email verificata (Apollo)' : ' — nessuna email verificata'}
           </p>
+          {contact.email && (
+            <label className="cover-letter-field">
+              Email
+              <div className="apply-email-copy-row">
+                <span>{contact.email}</span>
+                <button type="button" className="link-btn" onClick={() => copy('contact-email', contact.email!)}>
+                  {copiedField === 'contact-email' ? 'Copiato ✓' : 'Copia'}
+                </button>
+              </div>
+            </label>
+          )}
+          {contact.linkedinUrl && (
+            <p className="cover-letter-form-hint">
+              LinkedIn: <a href={contact.linkedinUrl} target="_blank" rel="noreferrer">{contact.linkedinUrl}</a>
+            </p>
+          )}
           {contact.draftLinkedinMessage && (
             <label className="cover-letter-field">
               Messaggio LinkedIn

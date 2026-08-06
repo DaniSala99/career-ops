@@ -42,7 +42,18 @@ export async function findContactForApplication(userId, applicationId) {
         contact, company: job.company, role: job.title,
         jdText: job.descriptionRaw ?? '', evaluationReportMarkdown: evaluation.reportMarkdown,
       });
-      const result = await callModel({ userId, systemPrompt: prompt.systemPrompt, userMessage: prompt.userMessage, tier: 'economy' });
+      // A callModel failure (invalid BYOK key, provider quota, network blip)
+      // must not lose an already-found, credit-consuming Apollo contact —
+      // degrade to drafts: null (still persisted and returned by
+      // saveContactLookup below) instead of throwing out of the whole
+      // function. Same reasoning as the JSON.parse guard further down, just
+      // applied to the call that's actually more likely to fail.
+      let result = null;
+      try {
+        result = await callModel({ userId, systemPrompt: prompt.systemPrompt, userMessage: prompt.userMessage, tier: 'economy' });
+      } catch {
+        result = null;
+      }
 
       // Guardrail source: the canonical CV, NOT the evaluation report — the
       // report's own prose (e.g. "Gaps: ... Quicksight — listed as
@@ -79,6 +90,10 @@ export async function findContactForApplication(userId, applicationId) {
       } catch {
         parsed = null;
       }
+      // result is null when callModel itself failed above — parsed stays
+      // null in that case too (result.text would throw inside the try, which
+      // the catch above already swallows), so drafts correctly falls through
+      // to null either way.
 
       if (parsed) {
         const combined = `${parsed.linkedinMessage}\n${parsed.emailSubject}\n${parsed.emailBody}`;
