@@ -192,6 +192,8 @@ function ApolloCredentialForm() {
   const [summary, setSummary] = useState<ApolloCredentialSummary | null>(null);
   const [apiKey, setApiKey] = useState('');
   const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     fetchApolloCredential().then(setSummary).catch(() => setSummary({ hasApiKey: false, updatedAt: null }));
@@ -199,18 +201,29 @@ function ApolloCredentialForm() {
 
   async function handleSave() {
     setSaving(true);
+    setError(null);
     try {
       const updated = await saveApolloCredential(apiKey);
       setSummary(updated);
       setApiKey('');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Errore imprevisto');
     } finally {
       setSaving(false);
     }
   }
 
   async function handleDelete() {
-    await deleteApolloCredential();
-    setSummary({ hasApiKey: false, updatedAt: null });
+    setDeleting(true);
+    setError(null);
+    try {
+      await deleteApolloCredential();
+      setSummary({ hasApiKey: false, updatedAt: null });
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Errore imprevisto');
+    } finally {
+      setDeleting(false);
+    }
   }
 
   return (
@@ -223,7 +236,9 @@ function ApolloCredentialForm() {
       {summary?.hasApiKey ? (
         <div className="apply-email-copy-row">
           <span>Chiave collegata (aggiornata {summary.updatedAt ? new Date(summary.updatedAt).toLocaleDateString() : ''})</span>
-          <button type="button" className="link-btn" onClick={handleDelete}>Rimuovi</button>
+          <button type="button" className="link-btn" disabled={deleting} onClick={handleDelete}>
+            {deleting ? 'Rimuovo…' : 'Rimuovi'}
+          </button>
         </div>
       ) : (
         <div className="apply-email-copy-row">
@@ -238,6 +253,7 @@ function ApolloCredentialForm() {
           </button>
         </div>
       )}
+      {error && <p className="tailor-error">{error}</p>}
     </div>
   );
 }
