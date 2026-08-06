@@ -3,13 +3,14 @@ import {
   fetchApplications, updateApplicationStatus, triggerApplyAnalysis,
   tailorCvForApplication, tailorCoverLetterForApplication, downloadTailoredPdf,
   fetchCanonicalCv, fetchCanonicalCoverLetter, fetchBundleFile,
-  prepareApplication, triggerApplyEmail,
+  prepareApplication, triggerApplyEmail, findContact,
 } from '../lib/queries';
 import type { CompileResult, ApplyPreviewReport } from '../lib/queries';
 import { DiffModal } from '../components/DiffModal';
 import { ApplyPreviewModal } from '../components/ApplyPreviewModal';
 import { ApplyEmailModal } from '../components/ApplyEmailModal';
 import { ChatModal } from '../components/ChatModal';
+import { ContactModal } from '../components/ContactModal';
 import type { ApplicationEntry, ApplicationStatus, ApplyAnalysisVerdict } from '../lib/types';
 import { ApiError } from '../lib/api';
 
@@ -86,6 +87,8 @@ export function TrackerPage() {
   const [emailErrors, setEmailErrors] = useState<Record<string, string>>({});
   const [viewingEmail, setViewingEmail] = useState<{ company: string; subject: string; body: string; recipientEmail: string } | null>(null);
   const [chattingWith, setChattingWith] = useState<{ applicationId: string; company: string } | null>(null);
+  const [findingContact, setFindingContact] = useState<Set<string>>(new Set());
+  const [contactModalFor, setContactModalFor] = useState<string | null>(null);
 
   function reload() {
     fetchApplications().then(setEntries).catch((err) => setError(err.message));
@@ -240,6 +243,19 @@ export function TrackerPage() {
     }
   }
 
+  async function runFindContact(applicationId: string) {
+    setFindingContact((current) => new Set(current).add(applicationId));
+    try {
+      await findContact(applicationId);
+      // The list refetch that already runs after other tracker actions
+      // (see the existing applications reload) picks up the new `contact`
+      // field via GET /applications's LEFT JOIN — no separate state needed.
+      setContactModalFor(applicationId);
+    } finally {
+      setFindingContact((current) => { const next = new Set(current); next.delete(applicationId); return next; });
+    }
+  }
+
   function handleDrop(status: ApplicationStatus) {
     // Returns the actual drop handler — must NOT call setState here itself:
     // this factory runs during render (onDrop={handleDrop(status)} below), so
@@ -291,6 +307,8 @@ export function TrackerPage() {
             emailErrors={emailErrors}
             onGenerateApplyEmail={generateApplyEmail}
             onOpenChat={(applicationId, company) => setChattingWith({ applicationId, company })}
+            findingContact={findingContact}
+            onFindContact={runFindContact}
           />
         ))}
       </div>
@@ -325,6 +343,8 @@ export function TrackerPage() {
               emailErrors={emailErrors}
               onGenerateApplyEmail={generateApplyEmail}
               onOpenChat={(applicationId, company) => setChattingWith({ applicationId, company })}
+              findingContact={findingContact}
+              onFindContact={runFindContact}
             />
           ))}
         </div>
@@ -348,6 +368,17 @@ export function TrackerPage() {
           onClose={() => setViewingEmail(null)}
         />
       )}
+
+      {(() => {
+        const modalEntry = entries.find((e) => e.application.id === contactModalFor);
+        return modalEntry?.contact ? (
+          <ContactModal
+            company={modalEntry.job.company}
+            contact={modalEntry.contact}
+            onClose={() => setContactModalFor(null)}
+          />
+        ) : null;
+      })()}
 
       {chattingWith && (
         <ChatModal
@@ -383,6 +414,8 @@ interface ColumnProps {
   emailErrors: Record<string, string>;
   onGenerateApplyEmail: (applicationId: string, company: string) => void;
   onOpenChat: (applicationId: string, company: string) => void;
+  findingContact: Set<string>;
+  onFindContact: (applicationId: string) => void;
 }
 
 function KanbanColumn({
@@ -390,6 +423,7 @@ function KanbanColumn({
   analyzing, onAnalyze, tailoring, tailorErrors, tailorResults, onTailor, diffLoading, onOpenDiff,
   applyPreparing, applyErrors, onPrepareApplication,
   generatingEmail, emailErrors, onGenerateApplyEmail, onOpenChat,
+  findingContact, onFindContact,
 }: ColumnProps) {
   return (
     <div
@@ -400,7 +434,7 @@ function KanbanColumn({
     >
       <h3 className="kanban-column-title">{label} <span className="kanban-count">{entries.length}</span></h3>
       <div className="kanban-cards">
-        {entries.map(({ application, job, applyAnalysis }) => (
+        {entries.map(({ application, job, applyAnalysis, contact }) => (
           <div
             key={application.id}
             className="kanban-card"
@@ -449,6 +483,14 @@ function KanbanColumn({
               diffLoading={diffLoading}
               onOpenDiff={onOpenDiff}
             />
+            <button
+              type="button"
+              className="link-btn"
+              disabled={findingContact.has(application.id)}
+              onClick={() => onFindContact(application.id)}
+            >
+              {findingContact.has(application.id) ? 'Cerco contatto…' : contact ? 'Aggiorna contatto' : 'Trova contatto'}
+            </button>
             {applyAnalysis?.mode === 'auto' && (
               <div className="tailor-action-row">
                 <button
