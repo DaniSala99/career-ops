@@ -67,10 +67,25 @@ export interface ApplyAnalysisVerdict {
   requiresLogin: boolean;
 }
 
+// Mirrors server/src/modules/applications/repo.mjs's contactProjection.
+// null until the explicit "Trova contatto" button has run for this
+// application (see server/README.md's modules/contacts section).
+export interface ContactLookup {
+  name: string | null;
+  title: string | null;
+  email: string | null;
+  emailVerified: boolean;
+  linkedinUrl: string | null;
+  draftLinkedinMessage: string | null;
+  draftEmailSubject: string | null;
+  draftEmailBody: string | null;
+}
+
 export interface ApplicationEntry {
   application: Application;
   job: Job;
   applyAnalysis: ApplyAnalysisVerdict | null;
+  contact: ContactLookup | null;
 }
 
 export interface SessionUser {

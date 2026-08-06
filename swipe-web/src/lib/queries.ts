@@ -3,6 +3,7 @@ import type {
   AnalyticsSummary,
   ApplicationEntry,
   ApplicationStatus,
+  ContactLookup,
   DiscardInsight,
   EvaluationEntry,
   LlmProvider,
@@ -119,6 +120,35 @@ export function deleteSearchProfile(id: string): Promise<unknown> {
 // feature existed have no `applyAnalysis` yet, and this re-runs it on demand.
 export function triggerApplyAnalysis(jobId: string): Promise<unknown> {
   return apiFetch(`/apply-analysis/${jobId}`, { method: 'POST' });
+}
+
+// Apollo contact discovery (docs/superpowers/specs/2026-08-05-apollo-contacto-integration-design.md).
+export interface ApolloCredentialSummary {
+  hasApiKey: boolean;
+  updatedAt: string | null;
+}
+
+export interface FindContactResult {
+  found: boolean;
+  reason?: string;
+  contact?: ContactLookup;
+  drafts?: { linkedinMessage: string; emailSubject: string; emailBody: string } | null;
+}
+
+export function fetchApolloCredential(): Promise<ApolloCredentialSummary> {
+  return apiFetch<ApolloCredentialSummary>('/me/apollo-credential');
+}
+
+export function saveApolloCredential(apiKey: string): Promise<ApolloCredentialSummary> {
+  return apiFetch<ApolloCredentialSummary>('/me/apollo-credential', { method: 'PUT', body: JSON.stringify({ apiKey }) });
+}
+
+export function deleteApolloCredential(): Promise<unknown> {
+  return apiFetch('/me/apollo-credential', { method: 'DELETE' });
+}
+
+export function findContact(applicationId: string): Promise<FindContactResult> {
+  return apiFetch<FindContactResult>(`/contacts/${applicationId}`, { method: 'POST' });
 }
 
 // Fase 6 (document tailoring): the user uploads their OWN .tex CV / LaTeX
