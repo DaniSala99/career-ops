@@ -11,7 +11,7 @@ import { ApplyPreviewModal } from '../components/ApplyPreviewModal';
 import { ApplyEmailModal } from '../components/ApplyEmailModal';
 import { ChatModal } from '../components/ChatModal';
 import { ContactModal } from '../components/ContactModal';
-import type { ApplicationEntry, ApplicationStatus, ApplyAnalysisVerdict } from '../lib/types';
+import type { ApplicationEntry, ApplicationStatus, ApplyAnalysisVerdict, ContactLookup } from '../lib/types';
 import { ApiError } from '../lib/api';
 
 // Forward-progressing funnel columns (roadmap Fase 4.4's kanban). Terminal
@@ -88,7 +88,13 @@ export function TrackerPage() {
   const [viewingEmail, setViewingEmail] = useState<{ company: string; subject: string; body: string; recipientEmail: string } | null>(null);
   const [chattingWith, setChattingWith] = useState<{ applicationId: string; company: string } | null>(null);
   const [findingContact, setFindingContact] = useState<Set<string>>(new Set());
-  const [contactModalFor, setContactModalFor] = useState<string | null>(null);
+  const [contactErrors, setContactErrors] = useState<Record<string, string>>({});
+  // Populated directly from the POST /contacts/:id response that produced it
+  // — NOT derived from `entries`, which can be stale (the list reload from
+  // some other action, or none at all yet). This is what makes the modal
+  // show the CURRENT click's fresh result instead of a delayed/stale one,
+  // and also fixes "Aggiorna contatto" re-showing a cached prior contact.
+  const [foundContact, setFoundContact] = useState<{ applicationId: string; contact: ContactLookup } | null>(null);
 
   function reload() {
     fetchApplications().then(setEntries).catch((err) => setError(err.message));
@@ -245,12 +251,29 @@ export function TrackerPage() {
 
   async function runFindContact(applicationId: string) {
     setFindingContact((current) => new Set(current).add(applicationId));
+    setContactErrors((current) => { const next = { ...current }; delete next[applicationId]; return next; });
     try {
-      await findContact(applicationId);
-      // The list refetch that already runs after other tracker actions
-      // (see the existing applications reload) picks up the new `contact`
-      // field via GET /applications's LEFT JOIN — no separate state needed.
-      setContactModalFor(applicationId);
+      const result = await findContact(applicationId);
+      if (result.found && result.contact) {
+        // Show THIS call's contact directly — do not wait on/derive from a
+        // reload of `entries` (that was the bug: the modal's open-guard read
+        // a stale `entries.contact` that hadn't refetched yet, so the first
+        // successful click showed nothing).
+        setFoundContact({ applicationId, contact: result.contact });
+        // Still reload in the background so the kanban card's button label
+        // ("Aggiorna contatto" vs "Trova contatto") and any other consumer
+        // of `entries` picks up the new contact too — but the modal itself
+        // no longer depends on this finishing.
+        reload();
+      } else {
+        setContactErrors((current) => ({
+          ...current,
+          [applicationId]: result.reason ? `Nessun contatto trovato (${result.reason})` : 'Nessun contatto trovato',
+        }));
+      }
+    } catch (err) {
+      const message = err instanceof ApiError ? err.message : 'Errore imprevisto';
+      setContactErrors((current) => ({ ...current, [applicationId]: message }));
     } finally {
       setFindingContact((current) => { const next = new Set(current); next.delete(applicationId); return next; });
     }
@@ -308,6 +331,7 @@ export function TrackerPage() {
             onGenerateApplyEmail={generateApplyEmail}
             onOpenChat={(applicationId, company) => setChattingWith({ applicationId, company })}
             findingContact={findingContact}
+            contactErrors={contactErrors}
             onFindContact={runFindContact}
           />
         ))}
@@ -344,6 +368,7 @@ export function TrackerPage() {
               onGenerateApplyEmail={generateApplyEmail}
               onOpenChat={(applicationId, company) => setChattingWith({ applicationId, company })}
               findingContact={findingContact}
+              contactErrors={contactErrors}
               onFindContact={runFindContact}
             />
           ))}
@@ -369,15 +394,15 @@ export function TrackerPage() {
         />
       )}
 
-      {(() => {
-        const modalEntry = entries.find((e) => e.application.id === contactModalFor);
-        return modalEntry?.contact ? (
+      {foundContact && (() => {
+        const modalEntry = entries.find((e) => e.application.id === foundContact.applicationId);
+        return (
           <ContactModal
-            company={modalEntry.job.company}
-            contact={modalEntry.contact}
-            onClose={() => setContactModalFor(null)}
+            company={modalEntry?.job.company ?? ''}
+            contact={foundContact.contact}
+            onClose={() => setFoundContact(null)}
           />
-        ) : null;
+        );
       })()}
 
       {chattingWith && (
@@ -415,6 +440,7 @@ interface ColumnProps {
   onGenerateApplyEmail: (applicationId: string, company: string) => void;
   onOpenChat: (applicationId: string, company: string) => void;
   findingContact: Set<string>;
+  contactErrors: Record<string, string>;
   onFindContact: (applicationId: string) => void;
 }
 
@@ -423,7 +449,7 @@ function KanbanColumn({
   analyzing, onAnalyze, tailoring, tailorErrors, tailorResults, onTailor, diffLoading, onOpenDiff,
   applyPreparing, applyErrors, onPrepareApplication,
   generatingEmail, emailErrors, onGenerateApplyEmail, onOpenChat,
-  findingContact, onFindContact,
+  findingContact, contactErrors, onFindContact,
 }: ColumnProps) {
   return (
     <div
@@ -483,14 +509,17 @@ function KanbanColumn({
               diffLoading={diffLoading}
               onOpenDiff={onOpenDiff}
             />
-            <button
-              type="button"
-              className="link-btn"
-              disabled={findingContact.has(application.id)}
-              onClick={() => onFindContact(application.id)}
-            >
-              {findingContact.has(application.id) ? 'Cerco contatto…' : contact ? 'Aggiorna contatto' : 'Trova contatto'}
-            </button>
+            <div className="tailor-action-row">
+              <button
+                type="button"
+                className="link-btn"
+                disabled={findingContact.has(application.id)}
+                onClick={() => onFindContact(application.id)}
+              >
+                {findingContact.has(application.id) ? 'Cerco contatto…' : contact ? 'Aggiorna contatto' : 'Trova contatto'}
+              </button>
+              {contactErrors[application.id] && <span className="tailor-error">{contactErrors[application.id]}</span>}
+            </div>
             {applyAnalysis?.mode === 'auto' && (
               <div className="tailor-action-row">
                 <button
