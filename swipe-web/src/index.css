@@ -283,48 +283,71 @@ body {
 .run-now-btn.small { padding: 6px 12px; font-size: 0.85rem; }
 .run-message { color: var(--text-muted); font-size: 0.85rem; }
 
-/* ── kanban tracker ─────────────────────────────────────────────────── */
+/* ── tracker tabs (docs/superpowers/specs/2026-08-07-tracker-tabs-redesign-design.md) ── */
+/* Replaces the earlier kanban columns — one tab's list visible at a time,
+   no drag-and-drop (the status <select> on each card is now the only way
+   to move an entry between tabs). */
 
-.kanban { width: 100%; }
-.kanban-columns {
+.tracker-page { width: 100%; }
+.tracker-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 10px;
+}
+.tracker-tab {
+  background: var(--card-bg);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+.tracker-tab.active { background: var(--text); color: var(--bg); border-color: var(--text); }
+.tracker-tab-count { font-weight: 700; margin-left: 4px; }
+.tracker-list {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
   gap: 12px;
   width: 100%;
 }
-.kanban-column {
+.tracker-card {
   background: var(--card-bg);
   border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 10px;
-  min-height: 80px;
-}
-.kanban-column.drag-over { outline: 2px dashed var(--super); outline-offset: -2px; }
-.kanban-column-title {
-  margin: 0 0 8px;
-  font-size: 0.85rem;
-  display: flex;
-  justify-content: space-between;
-  color: var(--text-muted);
-}
-.kanban-count { color: var(--text); font-weight: 700; }
-.kanban-cards { display: flex; flex-direction: column; gap: 8px; }
-.kanban-card {
-  background: var(--bg);
-  border: 1px solid var(--border);
   border-radius: 8px;
-  padding: 8px 10px;
+  padding: 10px 12px;
   display: flex;
   flex-direction: column;
   gap: 4px;
-  cursor: grab;
   font-size: 0.85rem;
 }
-.kanban-card-header { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-.kanban-card-company { font-size: 0.9rem; }
-.kanban-card-role { color: var(--super); text-decoration: none; }
-.kanban-card-date { color: var(--text-muted); font-size: 0.75rem; }
-.kanban-analyze-btn { font-size: 0.75rem; text-align: left; padding: 0; }
+.tracker-card-header { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.tracker-card-company { font-size: 0.9rem; }
+.tracker-card-role { color: var(--super); text-decoration: none; }
+.tracker-card-date { color: var(--text-muted); font-size: 0.75rem; }
+.tracker-card-status-label {
+  align-self: flex-start;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 0.7rem;
+  color: var(--text-muted);
+}
+.tracker-action-btn { font-size: 0.75rem; text-align: left; padding: 0; }
+.tracker-card-select {
+  margin-top: 4px;
+  background: var(--card-bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 3px 4px;
+  font-size: 0.75rem;
+}
+.tracker-empty { color: var(--text-muted); font-size: 0.8rem; margin: 0; }
 
 /* ── apply-analysis badge (Fase 5) ──────────────────────────────────── */
 
@@ -342,26 +365,24 @@ body {
 @media (prefers-color-scheme: dark) {
   .apply-mode-assisted { color: #eda100; }
 }
-.kanban-card-select {
-  margin-top: 4px;
-  background: var(--card-bg);
-  color: var(--text);
+
+/* ── chat modal's "Documenti e contatto" section (Tracker redesign) ──── */
+
+.chat-docs-section {
   border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: 3px 4px;
-  font-size: 0.75rem;
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin: 12px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: var(--bg);
+  max-height: 38vh;
+  overflow-y: auto;
+  flex-shrink: 0;
 }
-.kanban-empty { color: var(--text-muted); font-size: 0.8rem; margin: 0; }
-.kanban-closed-toggle {
-  margin-top: 14px;
-  background: none;
-  border: none;
-  color: var(--text-muted);
-  cursor: pointer;
-  font-size: 0.85rem;
-  padding: 0;
-}
-.kanban-columns-closed { margin-top: 8px; }
+.chat-docs-title { margin: 0 0 2px; font-size: 0.8rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.03em; }
+.contact-details { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
 
 /* ── reason picker (Fase 4.3) ───────────────────────────────────────── */
 

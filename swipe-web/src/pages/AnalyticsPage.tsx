@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { fetchAnalyticsSummary } from '../lib/queries';
 import type { AnalyticsSummary, ApplicationStatus, SwipeDirection } from '../lib/types';
 
-// Same funnel grouping as TrackerPage's kanban — evaluate→applied→responded→
+// Same funnel grouping as TrackerPage's tabs — evaluate→applied→responded→
 // interview→offer→hired reads as progress, so it gets the ordinal blue ramp;
 // closed outcomes aren't part of "how far did it get" and are left out of
 // this chart rather than force-fit onto the same 6-step ramp.

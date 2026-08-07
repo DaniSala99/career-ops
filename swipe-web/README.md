@@ -83,22 +83,18 @@ error, check the terminal for the real port and update `AUTH_TRUSTED_ORIGINS` to
   fire-and-forget, never blocking the swipe response) — see
   `server/README.md`'s `modules/tailor` section and D17 for the full
   rationale and what it supersedes (D9's "always a deliberate action").
-- **Tracker — kanban board** (`src/pages/TrackerPage.tsx`, Fase 4.4) — `GET /applications`
-  grouped into columns by status: six forward-funnel columns (evaluated → applied →
-  responded → interview → offer → hired) plus a collapsed "Chiuse" section for the
-  three terminal-negative statuses (rejected/discarded/skip) — nine equally-weighted
-  columns would mostly just be scrolled past. Cards are `draggable`; dropping one on
-  a column `PATCH`es `/applications/:id` with that column's status. A per-card
-  `<select>` is kept as an accessible/mobile fallback — dragging a native
-  `draggable` div between columns on an actual touchscreen is untested (see "not
-  here yet" below), so the dropdown always works regardless.
-  **A real bug caught building this, not a hypothetical:** the drop-handler factory
-  (`handleDrop(status)`, called inline as `onDrop={handleDrop(status)}` during
-  render) called `setDragOverColumn(null)` in its own body instead of inside the
-  closure it returns — a `setState` call during render, which React re-renders in
-  response to, calling the same factory again, looping forever ("Too many
-  re-renders", caught by a real Playwright run, not a lint pass). Fixed by moving
-  the `setState` inside the returned event handler.
+- **Tracker — tabs, not a kanban board** (`src/pages/TrackerPage.tsx`, Fase 4.4, redesigned
+  2026-08-07 — see `docs/superpowers/specs/2026-08-07-tracker-tabs-redesign-design.md`) —
+  `GET /applications` grouped into a tab strip by status: six forward-funnel tabs
+  (evaluated → applied → responded → interview → offer → hired) plus a "Chiuse" tab
+  for the three terminal-negative statuses (rejected/discarded/skip), one visible at a
+  time via `useState<Tab>`. Originally a kanban board with `draggable` cards dropped
+  onto side-by-side columns; the user asked to replace it with tabs and move every
+  per-application action (tailoring, "Trova contatto", apply-preview/apply-email) into
+  the chat modal instead — see the 💬 Chat bullet below. Cards are now lean: company,
+  title, apply-mode badge, a Chat button, and the same status `<select>` as before
+  (still the only way to move an entry between tabs — no more drag-and-drop, which also
+  retired the kanban-era re-render-loop bug this file used to document here).
 - **Apply-mode badge** (Fase 5, same `TrackerPage.tsx`) — each card shows a 🟢/🟡/🔴
   badge from `applyAnalysis.mode`, joined into `GET /applications` server-side
   (see `server/README.md`'s `modules/applications` section) rather than a
@@ -116,8 +112,10 @@ error, check the terminal for the real port and update `AUTH_TRUSTED_ORIGINS` to
   (single file) and cover-letter bundle (`main.tex`+`info.tex`+`body.tex`, three file
   inputs) — validated server-side (`POST /tailor/cv/upload`, `POST
   /tailor/cover-letter/upload`) and stored as the user's canonical documents. From
-  the Tracker, each application card has two independent buttons
-  (`TailorActions` in `TrackerPage.tsx`) that `POST` `/tailor/:applicationId/cv` or
+  the Tracker, each application's chat modal has two independent buttons
+  (`TailorActions`, its own component since the 2026-08-07 Tracker redesign moved it
+  out of `TrackerPage.tsx` — see `src/components/TailorActions.tsx`) that `POST`
+  `/tailor/:applicationId/cv` or
   `/tailor/:applicationId/cover-letter` — these patch the uploaded file **in place**
   (only the extracted prose slots, never preamble/layout, see `server/README.md`'s
   `modules/tailor`), never generate one from nothing. Like the CV/cover-letter
@@ -221,13 +219,28 @@ error, check the terminal for the real port and update `AUTH_TRUSTED_ORIGINS` to
   where the draft is meant to go.
 - **💬 Chat** (`src/components/ChatModal.tsx`, Fase 6 chat layer — D7.3
   confirmed by the user, D9 in `server/DECISIONS.md`) — a "💬 Chat" button
-  on each Tracker card opens a per-application conversation. An ADDITIONAL
-  layer over the tailor-in-place actions above, not a replacement: clicking
-  "Rigenera CV su misura"/"Genera cover letter" inside the chat calls
-  `POST /chat/:id/regenerate-cv`/`.../regenerate-cover-letter` — the exact
-  same D8 in-place LaTeX patching (`run-cv-tailor.mjs`/
-  `run-cover-letter-tailor.mjs`) the Tracker's own "Tailor CV"/"Tailor Cover
-  letter" buttons call, no separate generation path. Free-form questions
+  on each Tracker card opens a per-application conversation. Since the
+  2026-08-07 Tracker redesign (`docs/superpowers/specs/
+  2026-08-07-tracker-tabs-redesign-design.md`), this modal is also the
+  **only** place to reach `TailorActions` (Tailor CV/Tailor Cover letter,
+  PDF download, diff view), "Trova contatto" (inline via
+  `src/components/ContactDetails.tsx` — the standalone `ContactModal` that
+  used to stack a second modal on top of this one is retired), and the
+  conditional "Prepara candidatura"/"Genera bozza email" actions, all shown
+  in a "Documenti e contatto" section above the message thread — the Tracker
+  card itself only has company/title/badge/Chat/status now. All of that
+  state (tailoring, contact, apply-prep busy/error) moved from
+  `TrackerPage.tsx` into `ChatModal.tsx` itself along with the UI, scoped to
+  the one `applicationId` a given chat is already open for; the three
+  full-screen overlay results (diff, apply-preview, apply-email) still
+  render from `TrackerPage.tsx` — they need to appear above this modal, not
+  nested a third level deep — via `onOpenDiff`/`onOpenApplyPreview`/
+  `onOpenEmail` callback props.
+  Clicking "Rigenera CV su misura"/"Genera cover letter" inside the chat
+  calls `POST /chat/:id/regenerate-cv`/`.../regenerate-cover-letter` — the
+  exact same D8 in-place LaTeX patching (`run-cv-tailor.mjs`/
+  `run-cover-letter-tailor.mjs`) `TailorActions`' own buttons call, no
+  separate generation path. Free-form questions
   ("Invia") hit `POST /chat/:id`, rendered as markdown bubbles (user
   messages right-aligned/blue, assistant left-aligned/bordered). The
   conversation is auto-seeded server-side on a right swipe (zero LLM
@@ -642,6 +655,20 @@ code changes — `ps -p <pid> -o lstart=` showed the running process started ~15
 edits, so the first verification pass silently ran against pre-change code (no auto-trigger log
 lines at all). Caught by comparing process start time against file mtimes, not by trusting a
 "success" result; fixed by killing the stale process and restarting via `scripts/dev-up.mjs`.
+
+## Verified (Tracker tabs redesign — later continuation, 2026-08-07)
+
+A real Playwright browser drove the redesigned Tracker against the real backend and real seeded
+data (12 real `evaluated` applications, no fixtures): the tab strip rendered all 7 tabs with
+correct counts (`Valutate 12`, the rest `0`); the Valutate tab showed 12 lean cards with real
+company/title/badge data; clicking "💬 Chat" on a real card opened `ChatModal` with the new
+"Documenti e contatto" section showing "Tailor CV" / "Tailor Cover letter" / "Trova contatto"
+above the real seeded conversation content; changing a real card's status `<select>` from
+`evaluated` to `applied` correctly moved it — Valutate's count dropped from 12 to 11, Candidate's
+rose from 0 to 1, confirmed both via the tab counts and by switching to the Candidate tab and
+seeing the card actually there — with zero console errors throughout. The test's own status
+change was reverted afterward via a direct Postgres update, so the dev user's seeded data was left
+as found.
 
 ## What's not here yet (honest gaps, not silent ones)
 

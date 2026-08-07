@@ -276,6 +276,40 @@ applications, chat messages, documents, and contact lookups for that user, plus 
 `apply_analyses` table (regenerates itself on the next right-swipe) — leaving the account,
 search profiles, BYOK credentials, and shared scan data untouched, ready for a clean testing pass.
 
+**A same-day continuation chased a real "failed to fetch" the user hit live testing the app**,
+diagnosed as a GitHub Codespaces port-3000 (API) forwarding default to *private*, breaking the
+SPA's background `fetch()` calls — fixed for the session and made durable via
+`server/scripts/dev-up.mjs` (`npm run dev:up`), which brings up infra + backend + frontend
+idempotently and reapplies the Codespace-specific fixes automatically. The user then asked to
+simplify the swipe deck from four gestures to two (sì/no), with a right swipe now auto-triggering
+CV/cover-letter tailoring — reversing D9, recorded as **D17**. Testing that live surfaced a real,
+separate bug: `POST /pipeline/run` ("Cerca ora") had no cap on candidates and checked liveness
+sequentially — a broad search filter could match thousands of rows and run for minutes, the actual
+cause of the original "failed to fetch". Fixed with a candidate cap plus bounded concurrency for
+liveness. That fix then exposed the pipeline's real bottleneck honestly: only ~3% of scanned jobs
+had a full job description at all, so almost nothing ever reached evaluate. Built a tiered fetch
+(**D18**): free at scan time for Greenhouse/Ashby (verified live, 100% coverage), a cheap per-job
+API fetch for Workday (79% of the `jobs` table), and a generic headless-browser fallback for
+everything else — verified end-to-end through the exact bug-reproduction path, `prescoreExcluded`
+dropping from 128/150 to 11/150. Activating a real BYOK key (first Gemini, then OpenRouter — found
+to be a drop-in `openai_compatible` endpoint needing zero code changes) surfaced two more gaps in
+the same session: the daily $ budget never trips for a free-tier provider, and no LLM call anywhere
+in the codebase had a timeout, so real rate-limit pressure could hang a request indefinitely — both
+fixed (an attempt-based cap, a dispatcher-level timeout), traced in part to an orphaned local-Ollama
+process (installed and tried per the user's request, but too slow on this environment's 2 CPU cores
+for a real evaluate prompt) left consuming 73% of available CPU from an earlier abandoned call.
+
+**The same continuation then redesigned the Tracker** on the user's request: kanban columns with
+drag-and-drop became a 7-tab strip (six funnel stages + one grouped "Chiuse" tab), and every
+per-application action that used to crowd the card (tailoring, "Trova contatto", apply-preview,
+apply-email) moved into the chat modal's new "Documenti e contatto" section — the card itself is
+now just company/title/badge/Chat/status. `TailorActions` and the former `ContactModal` (now an
+inline `ContactDetails`) became standalone components; the tailoring/contact/apply-prep state that
+used to live in `TrackerPage.tsx` moved into `ChatModal.tsx` with the UI, scoped to the one
+application a given chat is open for. Verified live: 12 real seeded applications across the new
+tabs, chat's new section showing real tailor/contact actions, and a real status change correctly
+moving a card between tabs (12→11 / 0→1), zero console errors.
+
 Note: this section lives in `CLAUDE.md` (not `modes/_custom.md`) specifically so it travels with
 `git clone`/Codespaces — `modes/_custom.md` is gitignored (local-machine-only by design, see its
 own header), which defeats the point of "read this automatically on a fresh clone." The tradeoff:
