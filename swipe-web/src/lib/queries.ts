@@ -205,6 +205,9 @@ export interface CompileResult {
   // budget doesn't bound total document length). See server/README.md's
   // modules/tailor.
   pageCountWarning?: string;
+  // CV only — count of genuinely blank trailing pages auto-removed from the
+  // compiled PDF (lib/pdf-blank-page.mjs). See server/README.md's modules/tailor.
+  blankPagesRemoved?: number;
 }
 
 export interface CvTailorResult {

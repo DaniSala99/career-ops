@@ -10,6 +10,7 @@ import { estimateCostUsd } from '../evaluate/pricing.mjs';
 import { extractJdSkills, classifySkillGaps } from '../../../../jd-skill-gap.mjs';
 import { detectFamily, extractSlots, applyPatches, UNSUPPORTED_HINT } from '../../../../lib/latex-content.mjs';
 import { compileLatexFile } from '../../../../generate-latex.mjs';
+import { stripTrailingBlankPages } from '../../../../lib/pdf-blank-page.mjs';
 import { checkNoFabrication } from './guardrail.mjs';
 import { buildCvPatchPrompt, buildCvPatchRetryPrompt } from './latex-cv-prompt.mjs';
 import { createDocument, getCanonicalDocument, getLatestTailoredDocument } from './documents-repo.mjs';
@@ -408,6 +409,7 @@ async function compileTexAndStore(userId, applicationId, texContent) {
       return { compiled: false, error: report.compileError || (report.issues || []).join('; ') || 'unknown error' };
     }
 
+    const blankPageResult = await stripTrailingBlankPages(pdfPath);
     const pdfBuffer = await readFile(pdfPath);
     const pdfDocId = randomUUID();
     const storageRelPath = `${userId}/${applicationId}/${pdfDocId}.pdf`;
@@ -419,7 +421,12 @@ async function compileTexAndStore(userId, applicationId, texContent) {
       format: 'pdf',
       fileUrl: storageRelPath,
     });
-    return { compiled: true, pdfDocument, pageCount: report.pdf?.pageCount };
+    return {
+      compiled: true,
+      pdfDocument,
+      pageCount: blankPageResult.stripped ? blankPageResult.pageCount : report.pdf?.pageCount,
+      blankPagesRemoved: blankPageResult.removedPages,
+    };
   } finally {
     await rm(workDir, { recursive: true, force: true });
   }
@@ -443,6 +450,7 @@ async function compileCvBundleAndStore(userId, applicationId, outRelDir, patched
     return { compiled: false, error: report.compileError || (report.issues || []).join('; ') || 'unknown error' };
   }
 
+  const blankPageResult = await stripTrailingBlankPages(pdfPath);
   const pdfBuffer = await readFile(pdfPath);
   const pdfDocId = randomUUID();
   const storageRelPath = `${userId}/${applicationId}/${pdfDocId}.pdf`;
@@ -450,5 +458,10 @@ async function compileCvBundleAndStore(userId, applicationId, outRelDir, patched
   const pdfDocument = await createDocument(userId, {
     id: pdfDocId, applicationId, kind: 'cv', format: 'pdf', fileUrl: storageRelPath,
   });
-  return { compiled: true, pdfDocument, pageCount: report.pdf?.pageCount };
+  return {
+    compiled: true,
+    pdfDocument,
+    pageCount: blankPageResult.stripped ? blankPageResult.pageCount : report.pdf?.pageCount,
+    blankPagesRemoved: blankPageResult.removedPages,
+  };
 }

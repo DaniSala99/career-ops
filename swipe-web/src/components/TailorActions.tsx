@@ -92,6 +92,14 @@ export function TailorActions({
                         ⚠️ Pagina extra probabile — controlla il PDF
                       </span>
                     )}
+                    {!!result.compile.blankPagesRemoved && (
+                      <span
+                        className="tailor-hint"
+                        title="Una pagina finale completamente bianca è stata rilevata e rimossa automaticamente dal PDF compilato."
+                      >
+                        📄 {result.compile.blankPagesRemoved === 1 ? 'Pagina bianca rimossa' : `${result.compile.blankPagesRemoved} pagine bianche rimosse`}
+                      </span>
+                    )}
                   </>
                 )}
               </>

@@ -1277,6 +1277,86 @@ reale, che avrebbe un costo reale (la quota gratuita Gemini di oggi è esaurita,
 costo reale per chiamata). Il comportamento del modello di fronte alla nuova istruzione resta da
 confermare all'utente al prossimo vero utilizzo.
 
+### D19 continuazione — il fix "istruisci il modello" per Bug 2 non bastava; due bug aggiuntivi
+
+**Contesto:** al primo vero retest dal vivo dell'utente dopo il fix sopra, sono emersi tre fatti
+nuovi nello stesso giro: (1) `\textit{...}` non era più corrotto nella sezione "Master Thesis", ma
+lo stesso identico problema è ricomparso in un'altra sezione (`\textit{Selected impact case –
+...}`) che il modello aveva evidentemente "corretto" rispetto al giro precedente — cioè il fix a
+prompt funzionava solo probabilisticamente, non deterministicamente; (2) la seconda pagina bianca
+del CV c'era ancora nonostante D19's `pageCountWarning`; (3) due richieste esplicite dell'utente
+mai implementate prima: la cover letter deve essere sempre lunga "una pagina e mezza" (solo il
+body) — un requisito dichiarato fin dall'inizio, non nuovo — e nessun testo generato dal modello
+deve mai usare il trattino ("-") come segno di punteggiatura.
+
+**Bug 2, causa vera (non quella ipotizzata la volta scorsa).** Il "fix" precedente istruiva il
+modello a riprodurre l'etichetta `\textit{...}` carattere per carattere e a raddoppiare i backslash
+nella risposta JSON. Anche quando il modello ubbidiva **perfettamente**, il risultato finiva
+comunque corrotto: `applyPatches` (condiviso col CLI, `lib/latex-content.mjs`) chiama
+`escapeLatex()` su tutto il testo di uno slot senza eccezioni, perché non ha modo di sapere che una
+parte della risposta del modello era LaTeX letterale voluto e non prosa. Un'istruzione a livello di
+prompt è quindi strutturalmente inadeguata al problema: nessuna formulazione del prompt può rendere
+`escapeLatex` consapevole di una distinzione che non esiste nei suoi input. **Fix strutturale**:
+`extractSlots` ora esclude qualsiasi comando di formattazione LaTeX (`\textit{...}`/`\textbf{...}`)
+che apre uno slot dalla porzione di span effettivamente editabile (`excludeLeadingLabel` in
+`lib/latex-content.mjs`) — l'etichetta diventa parte permanente e strutturale del template
+circostante, mai vista né toccata dal modello, quindi impossibile da corrompere per costruzione,
+indipendentemente da cosa risponde il modello. Le eccezioni a livello di prompt aggiunte la volta
+scorsa (`latex-cv-prompt.mjs`) sono state rimosse perché ridondanti — il modello non vede più
+l'etichetta, quindi non c'è più nulla da istruirlo a preservare. **Verificato dal vivo contro il CV
+canonico reale dell'utente** (non un fixture sintetico): sia lo slot "Master Thesis" sia quello
+"Selected impact case – September 2025 Seveso & Bevera flood event:" (che contiene esso stesso un
+trattino en-dash, testo originale dell'utente mai riscritto — corretto che resti così, dato che non
+è mai passato dal modello) risultano ora correttamente esclusi dallo span patchabile, confermato
+leggendo lo span reale calcolato da `extractSlots` sul contenuto reale in DB.
+
+**Bug 3, causa vera.** Il confronto `getCanonicalPageCount` di D19 non poteva mai scattare per
+questo utente: il CV **canonico** stesso compila già a 2 pagine con la seconda vuota (lo stesso bug
+del CV tailorizzato, ereditato dal template LaTeX dell'utente) — tailorato e canonico avevano
+sempre lo stesso pageCount, quindi nessun warning. **Fix**: nuovo modulo `lib/pdf-blank-page.mjs`
+(`stripTrailingBlankPages`) che, dopo ogni compilazione riuscita di un CV tailorizzato
+(`run-cv-tailor.mjs`'s `compileTexAndStore`/`compileCvBundleAndStore`), controlla se l'ultima
+pagina del PDF **compilato** è realmente vuota (meno di 10 caratteri non-whitespace via
+`pdftotext`) e, in tal caso, la rimuove con `mutool clean <in> <out> 1-{n-1}`, iterando fino a 3
+volte per il caso di più pagine vuote in coda. Tocca solo il PDF renderizzato finale, mai il
+sorgente `.tex` — resta valido il vincolo D8 di non toccare mai il layout dell'utente. Il
+`pageCountWarning` esistente resta come seconda rete di sicurezza per un overflow non-vuoto (poco
+contenuto reale su una pagina extra, non zero) che questo controllo non cattura per costruzione.
+**Verificato dal vivo nel modo più diretto possibile senza spendere una vera chiamata LLM**: preso
+il `cv.pdf` reale e più recente dell'utente già su disco (quello con la stessa identica pagina 2
+vuota segnalata: `pdfinfo` → 2 pagine, `pdftotext` pagina 2 → 0 caratteri), copiato in uno
+scratchpad e passato a `stripTrailingBlankPages` — risultato: `{stripped: true, removedPages: 1,
+pageCount: 1}`, pagina 1 confermata intatta byte per byte via `pdftotext` (stesso testo, stesso
+conteggio caratteri) prima e dopo lo strip.
+
+**Cover letter "una pagina e mezza" — non un bug nuovo, un gate che rilevava ma non correggeva.**
+`check-letter-length.mjs` (già esistente) rilevava correttamente il problema post-compilazione
+(pageCount ≠ 2, o pagina 2 sotto il 45% dei caratteri di pagina 1) ma `run-cover-letter-tailor.mjs`
+non aveva alcun retry — il risultato finiva solo in un piccolo avviso UI facile da ignorare, mai
+corretto. Aggiunto un retry loop identico nello spirito a quello già esistente per il budget di
+caratteri del CV: `buildCoverLetterLengthRetryPrompt` (nuova funzione in
+`latex-cover-letter-prompt.mjs`) chiede al modello di riscrivere solo `body` con una direzione
+esplicita derivata dalla diagnosi del gate (troppo corta/lunga/pagina 2 troppo scarna), fino a
+`MAX_LENGTH_RETRIES = 2` tentativi, ricompilando ad ogni giro. `compileBundleAndStore` è stato
+diviso in `compileBundleOnly` (compila + controlla, nessuna scrittura su DB — riusabile ad ogni
+tentativo) e `storeCompiledPdf` (salva il PDF finale come riga `documents` una sola volta, dopo che
+il loop si è fermato) per non lasciare righe PDF orfane per ogni tentativo intermedio.
+
+**Trattino come punteggiatura — nuova regola, non un bug.** Il prompt della cover letter aveva già
+questa regola (non scritta in questa sessione); aggiunta la stessa regola esplicita anche al prompt
+del CV (`latex-cv-prompt.mjs`, sia il giro iniziale che il retry di budget) — "mai un trattino (`
+- `, `--`, `–`, `—`) come punteggiatura per introdurre una proposizione; trattini interni a parole
+composte genuine vanno bene". Verificata solo a livello di stringa del prompt (stampata a runtime,
+non assunta corretta dal sorgente — la stessa lezione del giro precedente).
+
+**Limite onesto su questa continuazione:** il Bug 2 (esclusione strutturale dell'etichetta) e il
+retry di lunghezza della cover letter sono verificati solo a livello di meccanismo (contenuto reale
+in DB per il primo, unit-level per la logica del secondo) — non con un vero giro di tailoring
+end-to-end con un modello reale, stesso limite economico della volta scorsa. Il Bug 3 (pagina
+bianca) è invece verificato nel modo più realistico possibile senza spesa: contro il vero file
+`cv.pdf` più recente dell'utente, con la vera pagina vuota già presente su disco da un tailoring
+reale precedente.
+
 ## Decisioni rimandate — stato
 
 Le tre righe di questa tabella (scritta prima di iniziare a scrivere codice) sono ora tutte

@@ -61,3 +61,46 @@ Propose the JSON array now.`;
 
   return { systemPrompt, userMessage };
 }
+
+/**
+ * Retry prompt when the first attempt's compiled PDF failed the post-compile
+ * length gate (check-letter-length.mjs's own rule: pageCount must be exactly
+ * 2, and page 2 must hold at least 45% of page 1's non-whitespace character
+ * count — "roughly one and a half pages", never a bare single page and
+ * never a full page 2 with a one-line trailing signature on page 3). Rewrites
+ * only "body" — the per-application info fields (recipient/company/etc.)
+ * don't need to change just because the body's length missed the target.
+ *
+ * @param {{previousBody: string, lengthGate: {pageCount?: number, page1Chars?: number,
+ *   page2Chars?: number, page2ToPage1Ratio?: number, issues?: string[]}, jdText: string,
+ *   company: string, role: string}} params
+ */
+export function buildCoverLetterLengthRetryPrompt({ previousBody, lengthGate, jdText, company, role }) {
+  const direction = (lengthGate.pageCount ?? 0) < 2
+    ? 'Your previous body compiled to a SINGLE page — too short. Add real substance (more specific detail in an existing paragraph, or a new paragraph from the BODY RULES structure you skipped) so it genuinely fills a second page.'
+    : (lengthGate.pageCount ?? 0) > 2
+      ? 'Your previous body compiled to 3+ pages — too long. Trim detail, tighten sentences, or cut a paragraph, while keeping every distinct point from the structure.'
+      : `Your previous body compiled to exactly 2 pages, but page 2 held only ${Math.round((lengthGate.page2ToPage1Ratio ?? 0) * 100)}% of page 1's content (target: at least 45%) — it read as a stray trailing line/signature, not a real second half-page. Lengthen the body (more specific detail in an existing paragraph, or add a paragraph from the BODY RULES structure you skipped) until page 2 genuinely holds close to half a page of real prose.`;
+
+  const systemPrompt = `Your previous cover-letter body failed this project's length convention after compiling to a real PDF. ${direction}
+
+Same rules as before, unchanged:
+- NON-NEGOTIABLE RULE (from this project's own AGENTS.md): "Keywords get reformulated, never fabricated." Every claim must trace back to the candidate's own prior letter content or CV — never invent an achievement, skill, tool, or metric.
+- Write "body" as ready LaTeX prose — it is \\input directly, escape any literal &, %, #, _ characters yourself if you introduce them.
+- NEVER use a dash as punctuation (" - ", "--", "–", "—") to set off a clause — restructure into separate sentences or use a comma instead. Word-internal hyphens in genuine compound words are fine.
+
+Output ONLY a JSON array with exactly one entry:
+[{ "id": "body", "text": "<the full rewritten body>" }]`;
+
+  const userMessage = `## Your previous body attempt (compiled to ${lengthGate.pageCount ?? '?'} page(s), page 2 held ${lengthGate.page2Chars ?? '?'} of page 1's ${lengthGate.page1Chars ?? '?'} characters)
+
+${previousBody}
+
+## Job description — ${role} at ${company}
+
+${jdText}
+
+Rewrite the body now, addressing the length issue above.`;
+
+  return { systemPrompt, userMessage };
+}

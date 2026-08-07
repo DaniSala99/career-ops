@@ -1113,11 +1113,33 @@ render separato — il PDF compilato è già salvato in `documents` (format='pdf
 `GET /:applicationId/documents/:documentId/file`, lo stesso pattern di ogni altro file di questo
 modulo (D7 in `DECISIONS.md`). Nessun render markdown→PDF a parte esiste su questa linea.
 
+**D19 continuazione — due bug in più, trovati al primo vero retest dell'utente (`DECISIONS.md`
+per il dettaglio completo):** (1) l'istruzione a prompt "riproduci l'etichetta carattere per
+carattere" del bug precedente funzionava solo probabilisticamente — anche un modello che ubbidisce
+perfettamente finisce comunque corrotto, perché `escapeLatex()` in `applyPatches`
+(`lib/latex-content.mjs`, condiviso col CLI) non ha modo di sapere che parte della risposta del
+modello era LaTeX letterale voluto e non prosa. Fix strutturale, non a prompt: `extractSlots` ora
+esclude qualsiasi `\textit{...}`/`\textbf{...}` che apre uno slot dallo span effettivamente
+editabile (`excludeLeadingLabel`) — l'etichetta diventa parte permanente del template, mai vista né
+toccata dal modello, impossibile da corrompere per costruzione. Le eccezioni a prompt del giro
+precedente sono state rimosse (ridondanti). (2) `getCanonicalPageCount()`/`pageCountWarning` non
+poteva mai scattare per questo utente: il **canonico stesso** compila già a 2 pagine con la seconda
+vuota. Nuovo `lib/pdf-blank-page.mjs` (`stripTrailingBlankPages`): dopo ogni compilazione riuscita,
+controlla se l'ultima pagina del PDF **compilato** è realmente vuota (< 10 caratteri non-whitespace
+via `pdftotext`) e in tal caso la rimuove con `mutool clean` (fino a 3 pagine in coda) — tocca solo
+il PDF renderizzato, mai il `.tex` sorgente. Il risultato del compile ora include
+`blankPagesRemoved` quando scatta; `pageCountWarning` resta come seconda rete per un overflow
+non-vuoto che questo controllo non cattura per costruzione. Verificato dal vivo contro il
+`cv.pdf` reale e più recente dell'utente già su disco (la stessa identica pagina 2 vuota
+segnalata): `{stripped: true, removedPages: 1, pageCount: 1}`, pagina 1 confermata intatta byte per
+byte prima/dopo.
+
 ```bash
 curl -b session.txt -X POST http://localhost:3000/tailor/cv/upload -F "file=@resume.tex"
 curl -b session.txt -X POST http://localhost:3000/tailor/<applicationId>/cv
 # {"document": {...}, "patchedSlotCount": N, "model": "...", "costUsd": ..., "budgetRetries": N,
-#  "droppedSlots": [{"id": "...", "reason": "..."}], "compile": {"compiled": bool, ...}}
+#  "droppedSlots": [{"id": "...", "reason": "..."}],
+#  "compile": {"compiled": bool, "pageCount": N, "blankPagesRemoved": N, ...}}
 ```
 
 #### CV — percorso (a): PDF già pronto, nessun tailoring (`uploadCanonicalCvPdf`)
@@ -1299,15 +1321,27 @@ directory per-application (`copyDirectoryFiles` copia `main.tex` e ogni asset fr
 solo `info.tex`/`body.tex` sono sostituiti) → compilazione (`generate-latex.mjs` sul `main.tex` di
 quella directory) → se compilata, **length gate** (`check-letter-length.mjs`, invocato come
 subprocess — non ha la guardia `import.meta.url` che permetterebbe un import diretto): la regola
-della CLI, non negoziabile lì ("deve leggere come una pagina e mezza, non una, non tre"), qui è
-**riportata come informazione nella risposta**, non un blocco automatico — l'utente vede
-`pageCount`/`page2ToPage1Ratio`/`valid` e decide se rigenerare.
+della CLI, non negoziabile lì ("deve leggere come una pagina e mezza, non una, non tre").
+
+**D19 continuazione — da "solo informativo" a un vero retry (`DECISIONS.md` per il dettaglio
+completo):** il length gate rilevava correttamente il problema ma nulla lo correggeva — l'utente
+vedeva solo un avviso UI facile da ignorare, mai un PDF davvero corretto. Aggiunto un retry loop
+sullo stesso pattern del budget-retry del CV: quando `lengthGate.valid === false`,
+`buildCoverLetterLengthRetryPrompt` (`latex-cover-letter-prompt.mjs`) chiede al modello di
+riscrivere **solo `body`**, con una direzione esplicita derivata dalla diagnosi del gate (troppo
+corta / troppo lunga / pagina 2 troppo scarna rispetto a pagina 1), fino a `MAX_LENGTH_RETRIES=2`
+tentativi, ricompilando ad ogni giro (`compileBundleOnly`, che compila e controlla senza scrivere
+su `documents` — solo l'ultimo tentativo produce una riga PDF reale via `storeCompiledPdf`, per non
+lasciare righe orfane per i tentativi intermedi). Il costo di ogni retry si somma a `costUsd`,
+riportato in `lengthRetries`. Verificato solo a livello di meccanismo (nessuna chiamata LLM reale
+in questa continuazione, stesso limite economico del giro precedente).
 
 ```bash
 curl -b session.txt -X POST http://localhost:3000/tailor/cover-letter/upload \
   -F "main=@main.tex" -F "info=@info.tex" -F "body=@body.tex"
 curl -b session.txt -X POST http://localhost:3000/tailor/<applicationId>/cover-letter
-# {"document": {...}, "infoFieldsPatched": N, "bodyPatched": true, "compile": {"compiled": bool, "lengthGate": {...}}}
+# {"document": {...}, "infoFieldsPatched": N, "bodyPatched": true, "lengthRetries": N,
+#  "compile": {"compiled": bool, "lengthGate": {...}}}
 ```
 
 #### Cover letter — zip upload + PDF-as-is

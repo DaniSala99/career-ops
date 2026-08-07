@@ -14,7 +14,7 @@ import { extractJdSkills, classifySkillGaps } from '../../../../jd-skill-gap.mjs
 import { buildLetterManifest, applyLetterPatches } from '../../../../lib/letter-content.mjs';
 import { compileLatexFile } from '../../../../generate-latex.mjs';
 import { checkNoFabrication } from './guardrail.mjs';
-import { buildCoverLetterPatchPrompt } from './latex-cover-letter-prompt.mjs';
+import { buildCoverLetterPatchPrompt, buildCoverLetterLengthRetryPrompt } from './latex-cover-letter-prompt.mjs';
 import {
   createDocument, getCanonicalDocument, CanonicalDocumentNotFoundError,
 } from './documents-repo.mjs';
@@ -27,6 +27,12 @@ const execFileAsync = promisify(execFile);
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
 const MIN_JD_LENGTH = 200;
 const REQUIRED_FILES = ['main.tex', 'info.tex', 'body.tex'];
+// D19 continuation (server/DECISIONS.md): the length gate (runLengthGate
+// below) already detected "page 1 full, page 2 a stray trailing line" —
+// found live — but nothing retried on that failure, so a real user saw the
+// exact PDF the gate itself flagged as invalid. Same retry-on-violation
+// pattern run-cv-tailor.mjs already uses for its character budget.
+const MAX_LENGTH_RETRIES = 2;
 
 export class MissingBundleFilesError extends Error {
   constructor(missing) {
@@ -225,14 +231,62 @@ export async function tailorCoverLetterForApplication(userId, applicationId) {
     fileUrl: outRelDir,
   });
 
-  const compile = await compileBundleAndStore(userId, applicationId, outRelDir);
+  let totalCostUsd = estimateCostUsd(model, result.usage) ?? 0;
+  let currentBodyText = newBodyTex;
+  let compile = await compileBundleOnly(outRelDir);
+
+  // Length-gate retry loop (D19 continuation): rewrite only "body" — the
+  // per-application info fields don't need to change just because length
+  // missed the target — and recompile, up to MAX_LENGTH_RETRIES times.
+  let lengthRetries = 0;
+  while (
+    compile.compiled
+    && compile.lengthGate?.checked
+    && compile.lengthGate.valid === false
+    && lengthRetries < MAX_LENGTH_RETRIES
+  ) {
+    lengthRetries += 1;
+    const retryPrompt = buildCoverLetterLengthRetryPrompt({
+      previousBody: currentBodyText,
+      lengthGate: compile.lengthGate,
+      jdText,
+      company: job.company,
+      role: job.title,
+    });
+    const retryResult = await callModel({
+      userId, systemPrompt: retryPrompt.systemPrompt, userMessage: retryPrompt.userMessage, tier: 'premium',
+    });
+    totalCostUsd += estimateCostUsd(retryResult.model, retryResult.usage) ?? 0;
+
+    const retryPatches = parsePatches(retryResult.text);
+    const retryBodyPatch = retryPatches.find((p) => p.id === 'body');
+    if (!retryBodyPatch) {
+      throw new StructuringError('length retry did not return a "body" patch');
+    }
+
+    const retryGuardrail = checkNoFabrication(retryBodyPatch.text, skillGaps.gap);
+    if (!retryGuardrail.ok) {
+      throw new FabricationGuardrailError(retryGuardrail.violations);
+    }
+
+    currentBodyText = retryBodyPatch.text;
+    await saveDirectoryFiles(outRelDir, [
+      { name: 'body.tex', buffer: Buffer.from(currentBodyText, 'utf-8') },
+    ]);
+    compile = await compileBundleOnly(outRelDir);
+  }
+
+  if (compile.compiled) {
+    compile.pdfDocument = await storeCompiledPdf(userId, applicationId, compile.pdfPath);
+  }
 
   return {
     document,
     infoFieldsPatched: patches.filter((p) => p.id !== 'body').length,
     bodyPatched: Boolean(bodyPatch),
     model,
-    costUsd: estimateCostUsd(model, result.usage),
+    costUsd: totalCostUsd,
+    lengthRetries,
     compile,
   };
 }
@@ -259,8 +313,14 @@ function parsePatches(text) {
  * like generate-latex.mjs/generate-pdf.mjs are). A missing LaTeX engine or
  * missing pdfinfo (the length gate's own optional dependency) are both real,
  * expected conditions, reported honestly rather than blocking.
+ *
+ * Deliberately does NOT create a `documents` row for the compiled PDF —
+ * split out from the original single function (D19 continuation,
+ * server/DECISIONS.md) so tailorCoverLetterForApplication's length-gate
+ * retry loop can compile-and-check repeatedly without leaving orphaned
+ * intermediate PDF rows behind; only the final attempt gets persisted.
  */
-async function compileBundleAndStore(userId, applicationId, relDir) {
+async function compileBundleOnly(relDir) {
   const absDir = resolveStoragePath(relDir);
   const mainTexPath = join(absDir, 'main.tex');
   const mainTexContent = await readFile(mainTexPath, 'utf-8');
@@ -271,20 +331,23 @@ async function compileBundleAndStore(userId, applicationId, relDir) {
     return { compiled: false, error: report.compileError || (report.issues || []).join('; ') || 'unknown error' };
   }
 
+  const lengthGate = await runLengthGate(pdfPath);
+  return { compiled: true, pdfPath, pageCount: report.pdf?.pageCount, lengthGate };
+}
+
+/** Persists an already-compiled PDF (compileBundleOnly's output) as a real `documents` row. */
+async function storeCompiledPdf(userId, applicationId, pdfPath) {
   const pdfBuffer = await readFile(pdfPath);
   const pdfDocId = randomUUID();
   const storageRelPath = `${userId}/${applicationId}/${pdfDocId}.pdf`;
   await saveFile(storageRelPath, pdfBuffer);
-  const pdfDocument = await createDocument(userId, {
+  return createDocument(userId, {
     id: pdfDocId,
     applicationId,
     kind: 'cover_letter',
     format: 'pdf',
     fileUrl: storageRelPath,
   });
-
-  const lengthGate = await runLengthGate(pdfPath);
-  return { compiled: true, pdfDocument, pageCount: report.pdf?.pageCount, lengthGate };
 }
 
 async function runLengthGate(pdfPath) {
