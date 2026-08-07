@@ -4,6 +4,7 @@ import { users } from '../../db/schema.mjs';
 import { findCandidateJobs } from './candidates.mjs';
 import { checkAndUpdateJobLiveness } from '../liveness/check.mjs';
 import { mapWithConcurrency } from '../scan/run-scan.mjs';
+import { ensureJobDescription, createJdFetchBudget } from './fetch-jd.mjs';
 import { passesZeroLlmPrescore } from './prescore.mjs';
 import { getSpentTodayUsd, getDailyBudgetUsd } from './budget.mjs';
 import { getCanonicalCv, CvNotFoundError } from '../evaluate/documents-repo.mjs';
@@ -72,18 +73,27 @@ export async function runDailyPipelineForUser(userId) {
 
   // Concurrent pre-pass: resolve every candidate's liveness result up front
   // (see LIVENESS_CONCURRENCY above) instead of one real network call at a
-  // time inside the sequential loop below.
+  // time inside the sequential loop below. Also ensures a description is
+  // present (fetch-jd.mjs, Tier 2 — see docs/superpowers/specs/
+  // 2026-08-07-full-jd-fetch-design.md) for any candidate that survives
+  // liveness but has none yet — skipped for an already-expired job so that
+  // work is never wasted on a dead posting.
+  const jdBudget = createJdFetchBudget();
   const livenessResults = await mapWithConcurrency(candidates, LIVENESS_CONCURRENCY, async (job) => {
+    let liveness;
     try {
-      return { liveness: await checkAndUpdateJobLiveness(job.id) };
+      liveness = await checkAndUpdateJobLiveness(job.id);
     } catch (err) {
       return { error: `liveness check failed: ${err.message}` };
     }
+    if (liveness.result === 'expired') return { liveness };
+    const descriptionRaw = await ensureJobDescription(job, jdBudget);
+    return { liveness, descriptionRaw };
   });
 
   for (let i = 0; i < candidates.length; i++) {
     const job = candidates[i];
-    const { liveness, error } = livenessResults[i];
+    const { liveness, error, descriptionRaw } = livenessResults[i];
     // Only exclude a definitive 'expired' — same conservative rule
     // liveness itself applies (see modules/liveness/check.mjs).
     if (error) {
@@ -94,6 +104,7 @@ export async function runDailyPipelineForUser(userId) {
       summary.liveExcluded += 1;
       continue;
     }
+    if (descriptionRaw) job.descriptionRaw = descriptionRaw; // freshly fetched this run — not yet on the in-memory candidate
 
     if (!job.descriptionRaw || !passesZeroLlmPrescore(job.descriptionRaw, cv.content)) {
       summary.prescoreExcluded += 1;

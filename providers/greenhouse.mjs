@@ -1,6 +1,8 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
 
+import { htmlToPlainText } from './_html-entities.mjs';
+
 // Greenhouse provider — hits the public boards-api JSON endpoint.
 // Handles both explicit `api:` URLs and auto-detection from `careers_url`.
 
@@ -61,15 +63,21 @@ export default {
     const apiUrl = resolveApiUrl(entry);
     if (!apiUrl) throw new Error(`greenhouse: cannot derive API URL for ${entry.name}`);
     assertGreenhouseUrl(apiUrl);
+    // `content=true` returns each job's full HTML description in the SAME
+    // list response (verified live against the real API) — no per-job
+    // request, so this still respects the "zero-token scan" contract
+    // providers/_types.js documents for the `description` field.
+    const withContent = `${apiUrl}${apiUrl.includes('?') ? '&' : '?'}content=true`;
     // redirect:'error' prevents SSRF via server-side redirects; combined with
     // assertGreenhouseUrl above it guarantees the final hostname stays in the allowlist.
-    const json = /** @type {any} */ (await ctx.fetchJson(apiUrl, { redirect: 'error' }));
+    const json = /** @type {any} */ (await ctx.fetchJson(withContent, { redirect: 'error' }));
     const jobs = Array.isArray(json?.jobs) ? json.jobs : [];
     return jobs.filter(/** @param {any} j */ j => j.absolute_url).map(/** @param {any} j */ j => ({
       title: j.title || '',
       url: j.absolute_url,
       company: entry.name,
       location: j.location?.name || '',
+      description: htmlToPlainText(j.content || ''),
       postedAt: toEpochMs(j.first_published),
     }));
   },

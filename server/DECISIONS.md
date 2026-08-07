@@ -1053,6 +1053,87 @@ riavviando pulito con `scripts/dev-up.mjs`. Motivo esatto non diagnosticato (Nod
 dovrebbe rilevare la modifica a un file già nel grafo delle dipendenze) — resta un gap operativo da
 tenere a mente, non solo un rischio teorico.
 
+## D18 — Fetch del JD completo, a livelli, per chiudere il gap "metadata-only" dello scan
+
+**Decisione (2026-08-07):** dopo il fix D17-adiacente a `MAX_CANDIDATES_PER_RUN`/concorrenza
+liveness, un test reale con `/pipeline/run` mostrava ancora `evaluated: 0` — non per un bug, ma
+perché **solo 2.648 delle 86.384 offerte scansionate (3%)** avevano un `description_raw` salvato:
+la maggior parte dei provider ATS restituisce solo metadata in fase di scan (titolo/azienda/URL),
+mai il corpo dell'annuncio. Verificato dal vivo, non per ipotesi, quali provider potessero fornire
+il testo completo e a che costo:
+
+| Provider | Quota di `jobs` | Testo completo come |
+|---|---|---|
+| Workday | 68.116 (79%) | non nella risposta di lista; un endpoint JSON per-offerta separato (`GET {origin}/wday/cxs/{tenant}/{site}{externalPath}` → `jobPostingInfo.jobDescription`) — confermato dal vivo su un'offerta Akumin reale (7.417 caratteri). |
+| Greenhouse | 6.530 (8%) | l'endpoint di lista supporta `?content=true` nella **stessa richiesta** — confermato dal vivo su un'offerta Anthropic reale (9.098 caratteri di HTML entity-encoded). |
+| Ashby | 4.113 (5%) | l'endpoint di lista lo **restituisce già** (`descriptionPlain`, 5.905 caratteri confermati dal vivo su un'offerta Sierra reale) — il provider semplicemente non lo leggeva. |
+| Lever | 4.078 (5%) | già funzionante (`providers/lever.mjs` legge già `descriptionPlain`). |
+| Altro | 3.547 (4%) | nessun percorso API gratuito o per-offerta noto — serve un fallback generico. |
+
+**Tre livelli implementati** (dettaglio completo in
+`docs/superpowers/specs/2026-08-07-full-jd-fetch-design.md`):
+
+1. **Livello 1 — gratis, al momento dello scan** (`providers/greenhouse.mjs`,
+   `providers/ashby.mjs`): nessuna richiesta in più, il campo `description` già esistente sui
+   job restituiti da un provider fluisce già in `jobs.description_raw` via `run-scan.mjs`/
+   `jobs-repo.mjs` (lo stesso meccanismo che fa già funzionare Lever). Nuovo `htmlToPlainText()`
+   condiviso in `providers/_html-entities.mjs`, che già centralizza `decodeEntities()` proprio per
+   evitare il drift di logica duplicata — un'undicesima copia in meno rispetto alla decina di
+   provider che oggi duplicano il proprio regex di strip-tag.
+2. **Livello 2a — Workday, fetch JSON per singola offerta** (`providers/workday.mjs`'s nuova
+   `fetchWorkdayJobDescription(url)`): non chiamata dal proprio `fetch()` di scan (che resta
+   "zero richieste extra per offerta", lo stesso principio già documentato in `providers/_types.js`
+   per il campo `description`) — chiamata solo dalla pipeline, per i pochi candidati che la
+   sopravvivono.
+3. **Livello 2b — fallback generico via browser headless** (nuovo
+   `modules/pipeline/fetch-jd-fallback.mjs`): riusa il singleton Chromium condiviso
+   (`lib/headless-browser.mjs`, terzo consumer dopo liveness e apply-analysis), legge
+   `document.body.innerText`. Il passo deliberatamente più lento — tetto dedicato
+   `MAX_BROWSER_JD_FETCHES_PER_RUN` (default 30), separato e più basso di
+   `MAX_CANDIDATES_PER_RUN`, per non riaprire il rischio di timeout del proxy appena chiuso.
+
+**Orchestrazione** (`modules/pipeline/fetch-jd.mjs`'s `ensureJobDescription`): prova Workday se
+riconoscibile dall'URL, poi il fallback browser; se trovato, **lo salva in `jobs`** — tabella
+condivisa (D1), quindi ogni offerta arricchita una volta beneficia ogni utente per sempre. Agganciato
+nello stesso passaggio concorrente della liveness (stesso `mapWithConcurrency`), solo per candidati
+non scartati per scadenza.
+
+**Un bug reale trovato e corretto mentre si collegava questo pezzo, non plan-mandated:**
+`jobs-repo.mjs`'s `upsertJob` sovrascriveva incondizionatamente `description_raw` ad ogni
+re-scan, incluso con `null` quando il provider di quel job non fornisce testo (Workday, sempre,
+dato che il Livello 2 vive solo nella pipeline). Senza fix, una descrizione recuperata dal
+Livello 2 per un'offerta Workday sarebbe stata cancellata silenziosamente al prossimo scan dello
+stesso tenant. Corretto con un `COALESCE`-style: il nuovo valore vince solo se non vuoto, altrimenti
+resta quello già in colonna.
+
+**Verificato end-to-end in questo ambiente, con dati reali non seminati a mano:**
+- Un vero scan (`POST /scan`, 100 aziende) ha aggiornato **1.425/1.425 (100%)** job Greenhouse e
+  **1.899/1.899 (100%)** job Ashby toccati con un `description_raw` reale — confermato con una query
+  diretta su Postgres, non solo tramite la risposta dell'API.
+- `fetchWorkdayJobDescription` chiamato direttamente contro un'offerta Workday reale (Akumin) ha
+  restituito 4.614 caratteri di testo pulito.
+- `fetchJdViaBrowser` chiamato contro una pagina reale non riconosciuta (Bozzuto, dietro un dominio
+  proprio) ha restituito 14.983 caratteri.
+- **La stessa identica richiesta `/pipeline/run` con lo stesso profilo "engineer" reale, attraverso
+  l'URL Codespace forwarded** (la stessa riproduzione del bug originale di oggi): `prescoreExcluded`
+  è sceso da **128/150 a 11/150** — 127 candidati che prima non avevano mai un testo ora lo hanno
+  avuto e sono arrivati fino al vero confine Anthropic (`401 invalid x-api-key`, lo stesso limite di
+  ogni altro modulo LLM di questo progetto), non più scartati prima ancora di essere considerati.
+  Tempo totale: **56.7s**, ben dentro il tetto di ~100s del proxy identificato oggi stesso.
+
+**Costo onesto non nascosto:** lo stesso scan da 100 aziende, con `content=true` su Greenhouse, è
+passato da ~20-46s (baseline storico) a diversi minuti — payload di risposta molto più grandi per
+le aziende Greenhouse con molte offerte aperte. Non riapre il problema di oggi: `POST /scan` è
+invocato solo dal worker BullMQ schedulato (`modules/pipeline/queue.mjs`), mai direttamente
+dall'interfaccia di `swipe-web/` (confermato: nessuna chiamata a `/scan` nel frontend), quindi non
+è soggetto allo stesso timeout di un proxy in attesa di una risposta HTTP interattiva. Non
+ottimizzato oltre in questa sessione — segnalato, non nascosto.
+
+**Fuori scope, deliberatamente:** backfill delle 83.736 offerte già scansionate prima di questo
+fix (si arricchiscono da sole, una alla volta, quando incontrate come candidate in una run futura);
+un fetcher API dedicato per qualunque provider oltre a Workday/Greenhouse/Ashby/Lever (il fallback
+browser generico li copre tutti uniformemente per ora).
+
 ## Decisioni rimandate — stato
 
 Le tre righe di questa tabella (scritta prima di iniziare a scrivere codice) sono ora tutte

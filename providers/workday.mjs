@@ -11,7 +11,8 @@
 // "Posted 5 Days Ago", "Posted 30+ Days Ago"); postedAt is derived from it
 // and omitted for the unbounded "30+ Days Ago" form.
 
-import { BROWSER_LIKE_USER_AGENT } from './_http.mjs';
+import { BROWSER_LIKE_USER_AGENT, fetchJson } from './_http.mjs';
+import { htmlToPlainText } from './_html-entities.mjs';
 
 const PAGE_SIZE = 20;
 
@@ -334,3 +335,54 @@ export default {
     return jobs;
   },
 };
+
+// Per-job detail fetch (Tier 2 of docs/superpowers/specs/2026-08-07-full-jd-fetch-design.md) —
+// deliberately NOT called from fetch() above, which stays a list-only, zero-extra-request scan
+// step (providers/_types.js's contract for the `description` field). Called only from
+// server/src/modules/pipeline/fetch-jd.mjs, bounded to the small set of pipeline candidates that
+// still lack a description after the list scan.
+//
+// Workday's CXS API has no documented "include full description in the list" option (unlike
+// Greenhouse's content=true or Ashby's descriptionPlain) — the detail endpoint below was found by
+// inspecting a real tenant's own job-detail page network calls and confirmed live against a real
+// posting (jobPostingInfo.jobDescription, 7,417 chars for a real Akumin listing).
+const WORKDAY_HOST_RE = /\.myworkdayjobs\.com$/;
+
+/** @param {string} url */
+function parseWorkdayJobUrl(url) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:' || !WORKDAY_HOST_RE.test(parsed.hostname)) return null;
+  const tenant = parsed.hostname.split('.')[0];
+  const segments = parsed.pathname.split('/').filter(Boolean);
+  if (!tenant || segments.length < 2) return null; // need at least /{site}/job/...
+  const site = segments[0];
+  const externalPath = '/' + segments.slice(1).join('/');
+  return { origin: parsed.origin, tenant, site, externalPath };
+}
+
+/** @param {string} url */
+export function isWorkdayJobUrl(url) {
+  return parseWorkdayJobUrl(url) !== null;
+}
+
+/**
+ * @param {string} url a job's own stored URL (jobs.url), not a portals.yml entry
+ * @returns {Promise<string|null>} plain-text description, or null if unavailable
+ */
+export async function fetchWorkdayJobDescription(url) {
+  const parsed = parseWorkdayJobUrl(url);
+  if (!parsed) return null;
+  const detailUrl = `${parsed.origin}/wday/cxs/${parsed.tenant}/${parsed.site}${parsed.externalPath}`;
+  const json = /** @type {any} */ (await fetchJson(detailUrl, {
+    headers: { 'user-agent': BROWSER_LIKE_USER_AGENT },
+    redirect: 'error',
+  }));
+  const html = json?.jobPostingInfo?.jobDescription;
+  if (typeof html !== 'string' || !html.trim()) return null;
+  return htmlToPlainText(html);
+}

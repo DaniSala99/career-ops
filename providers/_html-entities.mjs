@@ -34,3 +34,14 @@ export function decodeEntities(s) {
     return NAMED_ENTITIES[body.toLowerCase()] ?? m;
   });
 }
+
+// Strip tags + decode entities + collapse whitespace — the same three-step
+// "clean(s)" shape already duplicated across ~10 provider files (rheinmetall,
+// beesite, hecklerkoch, dassault, softgarden, successfactors, personio, tkms,
+// avature, radancy, ...). Centralized here for the same drift-risk reason
+// decodeEntities already is (see header comment) rather than adding an
+// eleventh copy for providers/greenhouse.mjs's own HTML job-description field.
+/** @param {string} html */
+export function htmlToPlainText(html) {
+  return decodeEntities(String(html || '').replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
+}

@@ -54,6 +54,15 @@ const schema = z.object({
   // next run (manual or scheduled) picks them up, same as the existing
   // budget-stop behavior below.
   MAX_CANDIDATES_PER_RUN: z.coerce.number().int().positive().default(150),
+  // Tier 2b of docs/superpowers/specs/2026-08-07-full-jd-fetch-design.md — the
+  // generic headless-browser JD fallback (modules/pipeline/fetch-jd-fallback.mjs)
+  // is the one deliberately slow per-candidate step (real page navigation, not
+  // a lightweight API call like Workday's Tier 2a or liveness). Capped
+  // separately and lower than MAX_CANDIDATES_PER_RUN so it can't reopen the
+  // proxy-timeout problem the liveness concurrency fix already closed today —
+  // candidates past this cap just keep no description this run, picked up
+  // next time, same "not lost" pattern as the budget-stop below.
+  MAX_BROWSER_JD_FETCHES_PER_RUN: z.coerce.number().int().nonnegative().default(30),
   PRESCORE_MIN_MATCH_RATIO: z.coerce.number().min(0).max(1).default(0.2),
   DAILY_BUDGET_USD_ECONOMY: z.coerce.number().min(0).default(1),
   DAILY_BUDGET_USD_STANDARD: z.coerce.number().min(0).default(3),
@@ -121,6 +130,7 @@ export const config = {
     reverseAtsScanSinceDays: parsed.data.REVERSE_ATS_SCAN_SINCE_DAYS,
     candidateWindowDays: parsed.data.CANDIDATE_WINDOW_DAYS,
     maxCandidatesPerRun: parsed.data.MAX_CANDIDATES_PER_RUN,
+    maxBrowserJdFetchesPerRun: parsed.data.MAX_BROWSER_JD_FETCHES_PER_RUN,
     prescoreMinMatchRatio: parsed.data.PRESCORE_MIN_MATCH_RATIO,
     dailyBudgetUsd: {
       economy: parsed.data.DAILY_BUDGET_USD_ECONOMY,

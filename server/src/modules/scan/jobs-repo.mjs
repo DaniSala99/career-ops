@@ -33,10 +33,37 @@ export async function upsertJob(job) {
         title: job.title,
         location: job.location ?? null,
         fingerprint: job.fingerprint || '',
-        descriptionRaw: job.descriptionRaw ?? null,
+        // COALESCE, not a flat overwrite: most providers never supply
+        // `description` on a re-scan (only Lever/Greenhouse/Ashby do — see
+        // Tier 1 in docs/superpowers/specs/2026-08-07-full-jd-fetch-design.md),
+        // so a flat `job.descriptionRaw ?? null` here would silently erase a
+        // description the pipeline's Tier-2 fetch (fetch-jd.mjs) already
+        // fetched and saved for a job whose provider doesn't supply one at
+        // scan time (Workday) the moment that job gets rescanned. A provider
+        // that DOES supply a fresh value (e.g. a genuine repost with edited
+        // text) still overwrites, since COALESCE only falls through on null.
+        descriptionRaw: job.descriptionRaw ? job.descriptionRaw : sql`${jobs.descriptionRaw}`,
         lastSeenAt: sql`now()`,
       },
     })
+    .returning();
+  return row;
+}
+
+/**
+ * Persists a description fetched lazily by the pipeline (fetch-jd.mjs), for
+ * a job whose scan provider doesn't supply one for free. `jobs` is a shared,
+ * global table (D1) — once fetched here, every user's future pipeline run
+ * sees it, not just the one that triggered the fetch.
+ *
+ * @param {string} jobId
+ * @param {string} descriptionRaw
+ */
+export async function updateJobDescription(jobId, descriptionRaw) {
+  const [row] = await db
+    .update(jobs)
+    .set({ descriptionRaw })
+    .where(eq(jobs.id, jobId))
     .returning();
   return row;
 }

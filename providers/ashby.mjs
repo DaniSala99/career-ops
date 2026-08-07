@@ -177,6 +177,9 @@ export default {
           company: entry.name,
           location: formatLocation(j),
           salary: parseCompensation(j),
+          // Ashby's posting-api already ships this in the same list response
+          // (verified live) — plain text, no HTML to strip, unlike Greenhouse.
+          description: typeof j.descriptionPlain === 'string' ? j.descriptionPlain : '',
           postedAt: toEpochMs(j.publishedAt),
         }));
       } catch (e) {

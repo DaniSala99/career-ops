@@ -242,6 +242,13 @@ L'identità di un job è l'**URL** (`jobs_url_unique`), non il fingerprint: `fin
 la maggior parte dei provider restituisce solo metadata in fase di scan, non il body completo —
 e un indice unico sul fingerprint sarebbe collassato sulla prima coppia di job "senza descrizione".
 
+**Aggiornamento (D18 in `DECISIONS.md`):** Greenhouse (`?content=true`, stessa richiesta di lista)
+e Ashby (`descriptionPlain`, già nella risposta) ora popolano `description` gratis, come Lever già
+faceva — verificato dal vivo: uno scan reale ha portato entrambi al 100% di copertura sui job
+toccati. Workday (79% della tabella `jobs`) e i provider minori restano metadata-only allo scan
+per design (mai una richiesta extra per offerta qui) — il loro testo viene recuperato lazy, solo
+per i candidati della pipeline, da `modules/pipeline/fetch-jd.mjs` sotto.
+
 ```bash
 curl -X POST http://localhost:3000/scan
 # {"entriesScanned":100,"entriesFailed":26,"jobsFound":5288,"jobsUpserted":5288,"errors":[...]}
@@ -462,22 +469,39 @@ nessuna logica di business duplicata:
 1. **Candidati** (`candidates.mjs`) — `search_profiles` attivi dell'utente, `jobs` recenti
    (finestra `CANDIDATE_WINDOW_DAYS`, default 14, per non riscansionare l'intera tabella ogni
    giorno), filtrati con `jobMatchesSearchProfile` esistente (`modules/scan/filter.mjs`) su
-   *qualsiasi* profilo attivo, esclusi i job già valutati per quell'utente.
+   *qualsiasi* profilo attivo, esclusi i job già valutati per quell'utente. **Capato a
+   `MAX_CANDIDATES_PER_RUN`** (default 150, più recenti prima) — trovato dal vivo: un profilo con
+   un solo titolo comune ("engineer") può far match su migliaia di righe di `jobs`, e senza tetto
+   `POST /pipeline/run` (il bottone "Cerca ora") girava per minuti finché il proxy di forwarding
+   di Codespaces non chiudeva la connessione prima che il server rispondesse ("failed to fetch"
+   lato browser, server comunque al lavoro). I candidati oltre il tetto non si perdono — nessuna
+   riga in `evaluations`, quindi la prossima run li riprende.
 2. **Liveness** — riusa `checkAndUpdateJobLiveness` (Fase 1); esclude solo un `expired`
-   definitivo, stessa regola conservativa della liveness stessa.
-3. **Pre-score zero-LLM** (`prescore.mjs`) — riusa `extractJdSkills`/`classifySkillGaps` da
+   definitivo, stessa regola conservativa della liveness stessa. **Concorrente** (`mapWithConcurrency`,
+   stesso pattern di `run-scan.mjs`, `LIVENESS_CONCURRENCY=10`) invece che una chiamata di rete
+   alla volta — anche capata a 150, la versione sequenziale impiegava ~2 minuti; con concorrenza,
+   ~20s per la stessa richiesta attraverso l'URL Codespace forwarded reale (stesso identico test
+   della riproduzione del bug sopra).
+3. **Fetch del JD completo, lazy** (`fetch-jd.mjs`, D18 in `DECISIONS.md`) — per un candidato non
+   scaduto ancora senza `descriptionRaw`, prova prima l'endpoint JSON per-offerta di Workday
+   (`fetch-jd.mjs`/`providers/workday.mjs`, economico), poi un fallback generico via browser
+   headless condiviso (`fetch-jd-fallback.mjs`, capato separatamente a
+   `MAX_BROWSER_JD_FETCHES_PER_RUN=30` perché è il passo lento). Se trovato, salvato in `jobs`
+   (condivisa — beneficia ogni utente futuro). Vedi `modules/scan` sopra per il Livello 1
+   (Greenhouse/Ashby, gratis allo scan) dello stesso lavoro.
+4. **Pre-score zero-LLM** (`prescore.mjs`) — riusa `extractJdSkills`/`classifySkillGaps` da
    `../../../../jd-skill-gap.mjs` (funzioni pure esportate, non solo CLI) contro `descriptionRaw`
    e il CV canonico dell'utente; sotto `PRESCORE_MIN_MATCH_RATIO` (default 0.2, deliberatamente
-   permissivo) niente chiamata LLM. Un job senza `descriptionRaw` (metadata-only dallo scan, vedi
-   `modules/scan` sopra) è escluso qui, prima ancora di arrivare al controllo di `evaluate`.
-4. **Evaluate con budget** (`budget.mjs`) — prima di ogni candidato sopravvissuto, somma
+   permissivo) niente chiamata LLM. Un job senza `descriptionRaw` anche dopo il passo 3 è escluso
+   qui, prima ancora di arrivare al controllo di `evaluate`.
+5. **Evaluate con budget** (`budget.mjs`) — prima di ogni candidato sopravvissuto, somma
    `evaluations.cost_usd` di oggi (UTC) per l'utente contro un tetto per `spend_tier`
    (`DAILY_BUDGET_USD_ECONOMY`/`STANDARD`/`PREMIUM`); superato il tetto la run si ferma — i
    candidati restanti non hanno ancora una riga in `evaluations`, quindi la run di domani li
    riprende automaticamente, gratis, senza bisogno di uno stato "in coda per domani" a parte.
    I sopravvissuti passano per `evaluateJobForUser` esistente (`modules/evaluate`, invariato) —
    l'imbuto Haiku→Sonnet vive già lì.
-5. Ogni chiamata a `evaluateJobForUser` è in try/catch per singolo candidato: un fallimento (JD
+6. Ogni chiamata a `evaluateJobForUser` è in try/catch per singolo candidato: un fallimento (JD
    insufficiente, report malformato, o in questo ambiente "nessuna `ANTHROPIC_API_KEY`") non
    deve interrompere il resto della run né far fallire il job BullMQ.
 
