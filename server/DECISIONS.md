@@ -1214,6 +1214,69 @@ pulito (report del modello senza il blocco `SCORE_SUMMARY` atteso — varianza d
 guasto di infrastruttura) catturato correttamente dal try/catch per-candidato senza interrompere la
 run.
 
+## D19 — Tre bug reali nel tailoring LaTeX, trovati testando output reali dell'utente
+
+**Contesto:** l'utente ha segnalato tre problemi concreti dopo aver usato "Tailor CV"/"Tailor Cover
+letter" nell'app: la cover letter falliva sempre a compilare con un errore criptico
+(`free(): invalid pointer`); il CV compilava ma con un pezzo di testo visibilmente rotto
+(`extit{Master Thesis:}` invece di corsivo); e una seconda pagina quasi vuota nel PDF del CV. Le
+tre cause sono state isolate con evidenza diretta (i file `.tex` reali dell'utente in
+`server/storage/`, non ipotesi) prima di proporre un fix.
+
+**Bug 1 — Tectonic crasha su `fontawesome5`, `pdflatex` no.** Riprodotto isolatamente: anche un
+documento minimo ("Hello world") con `\usepackage{fontawesome5}` manda in crash Tectonic 0.16.9
+con un vero `SIGABRT` (exit code 134, non 0 — un pipe `| tail` nel primo tentativo di riproduzione
+aveva mascherato questo, lezione a parte). `pdflatex` (già installato in questo ambiente,
+contraddicendo la nota storica "nessun motore installato" — verificato con `which pdflatex`)
+compila lo stesso identico contenuto senza problemi. `generate-latex.mjs` sceglieva già tectonic o
+pdflatex in base a quale fosse **installato**, ma non ritentava con l'altro motore se quello
+scelto **crashava a runtime**. Corretto: ora prova ogni motore disponibile in ordine e passa al
+successivo su un fallimento reale, non solo su un binario mancante. Verificato dal vivo
+ricompilando il file esatto della cover letter che aveva fallito per l'utente — ora produce un PDF
+reale (icone incluse), confermato visivamente pagina per pagina.
+
+**Bug 2 — `\textit{Master Thesis:}` corrotto in modi diversi ad ogni tentativo.** La sezione tesi
+del CV originale dell'utente contiene già `\textit{Master Thesis:}` (corsivo) **dentro** il testo
+che il modello riscrive — non è preambolo/struttura, `extractSlots` lo include nel blob di prosa
+patchabile. Confrontando 5 tentativi reali di tailoring per la stessa applicazione, sono uscite 3
+varianti diverse: corretta (`\textit{Master Thesis:}`), completamente escapata
+(`\textbackslash{}textit\{Master Thesis:\}`, quando il modello scrive il comando e il sistema lo
+scappa per sicurezza come farebbe con prosa qualunque), e corrotta con un carattere TAB al posto di
+`\t` (quando il modello non raddoppia il backslash nella risposta JSON — `\t` in JSON valido
+decodifica a un TAB, non ai due caratteri "\t"). Fix scelto dall'utente: istruire il modello, non
+toccare il meccanismo di escaping condiviso col CLI. Aggiunta un'eccezione esplicita nel prompt
+(`latex-cv-prompt.mjs`, sia il giro iniziale che il retry): se lo slot inizia con un comando LaTeX
+tipo `\textit{...}`/`\textbf{...}`, riprodurlo carattere per carattere, e raddoppiare ogni
+backslash nella risposta JSON. **Un bug reale trovato scrivendo questo stesso fix, non ipotetico:**
+la prima versione del testo del prompt aveva lo stesso identico problema che stava descrivendo —
+`\textit`/`\textbf` scritti con un solo backslash dentro un template literal JS diventano un vero
+carattere TAB più "extit"/"extbf" a runtime, esattamente come nel bug originale. Catturato
+stampando la stringa reale del prompt (non assumendo che il sorgente fosse corretto), corretto
+raddoppiando i backslash nel sorgente, riverificato stampando di nuovo.
+
+**Bug 3 — nessun controllo sul numero di pagine del CV.** Il budget di ±5 caratteri per slot limita
+ogni singola patch ma non la lunghezza totale del documento — poche sezioni ciascuna un po' più
+lunga (comunque nel budget) possono comunque spostare l'a-capo automatico abbastanza da traboccare
+su una pagina extra, quasi vuota. La cover letter ha già un controllo post-compilazione sul numero
+di pagine (`check-letter-length.mjs`); il CV no. Aggiunta una nuova `getCanonicalPageCount()` in
+`run-cv-tailor.mjs`: dopo la compilazione, ricompila (in un file temporaneo, mai salvato) anche il
+CV canonico non modificato per avere un confronto reale, e se il CV tailorizzato ha più pagine di
+quello originale, aggiunge un `pageCountWarning` onesto al risultato — mai un fallimento silenzioso
+di consegna di un PDF con una pagina vuota. **Verificato dal vivo che il meccanismo di confronto
+funzioni**: il CV canonico reale dell'utente compila effettivamente a 2 pagine (non 1, come ci si
+aspetterebbe da un CV "standard") — la soglia di confronto è quindi quella vera del documento
+dell'utente, non un numero fisso assunto, cosa che avrebbe prodotto falsi positivi.
+`swipe-web`'s `TailorActions` mostra il nuovo avviso con lo stesso stile del già esistente
+"sezioni lasciate invariata (budget)".
+
+**Limite onesto su questa sessione:** i Bug 1 e 3 sono verificati end-to-end con compilazioni LaTeX
+reali (nessuna chiamata LLM necessaria). Il Bug 2 è verificato solo a livello di prompt — la
+stringa che il modello riceverà ora è corretta e priva del bug di TAB che l'ha afflitta lei stessa
+durante la scrittura del fix — ma non con un vero giro di tailoring end-to-end con un modello
+reale, che avrebbe un costo reale (la quota gratuita Gemini di oggi è esaurita, OpenRouter ha un
+costo reale per chiamata). Il comportamento del modello di fronte alla nuova istruzione resta da
+confermare all'utente al prossimo vero utilizzo.
+
 ## Decisioni rimandate — stato
 
 Le tre righe di questa tabella (scritta prima di iniziare a scrivere codice) sono ora tutte

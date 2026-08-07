@@ -200,6 +200,11 @@ export interface CompileResult {
   pdfDocument?: { id: string; fileUrl: string };
   pageCount?: number;
   lengthGate?: { checked: boolean; pageCount?: number; page2ToPage1Ratio?: number; valid?: boolean; issues?: string[]; reason?: string };
+  // CV only — set when the tailored PDF has more pages than the canonical
+  // CV it was tailored from (found live, 2026-08-07: the per-slot character
+  // budget doesn't bound total document length). See server/README.md's
+  // modules/tailor.
+  pageCountWarning?: string;
 }
 
 export interface CvTailorResult {

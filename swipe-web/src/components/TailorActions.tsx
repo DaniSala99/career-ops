@@ -87,6 +87,11 @@ export function TailorActions({
                         ⚠️ {result.droppedSlots.length} {result.droppedSlots.length === 1 ? 'sezione lasciata' : 'sezioni lasciate'} invariata (budget)
                       </span>
                     )}
+                    {result.compile.pageCountWarning && (
+                      <span className="tailor-warning" title={result.compile.pageCountWarning}>
+                        ⚠️ Pagina extra probabile — controlla il PDF
+                      </span>
+                    )}
                   </>
                 )}
               </>

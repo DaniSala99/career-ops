@@ -228,7 +228,11 @@ error, check the terminal for the real port and update `AUTH_TRUSTED_ORIGINS` to
   used to stack a second modal on top of this one is retired), and the
   conditional "Prepara candidatura"/"Genera bozza email" actions, all shown
   in a "Documenti e contatto" section above the message thread — the Tracker
-  card itself only has company/title/badge/Chat/status now. All of that
+  card itself only has company/title/badge/Chat/status now. Sized to fill
+  most of the viewport (`.chat-panel`, `min(1100px, 95vw)` × `90vh`, up from
+  the ~560px default modal width) on the user's request, since a real
+  conversation plus this new section is cramped in a small centered box.
+  All of that
   state (tailoring, contact, apply-prep busy/error) moved from
   `TrackerPage.tsx` into `ChatModal.tsx` itself along with the UI, scoped to
   the one `applicationId` a given chat is already open for; the three

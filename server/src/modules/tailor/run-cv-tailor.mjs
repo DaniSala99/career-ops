@@ -262,6 +262,20 @@ export async function tailorCvForApplication(userId, applicationId) {
     compile = await compileTexAndStore(userId, applicationId, patchedTex);
   }
 
+  // Page-count gate (found live, 2026-08-07): the per-slot ±5-character
+  // budget doesn't bound the document's total length, so a tailored CV can
+  // still grow onto an unwanted extra page even with every individual patch
+  // in budget. The cover letter already has an equivalent check
+  // (run-cover-letter-tailor.mjs's runLengthGate); the CV didn't.
+  if (compile.compiled && compile.pageCount) {
+    const canonicalPageCount = await getCanonicalPageCount(canonical);
+    if (canonicalPageCount && compile.pageCount > canonicalPageCount) {
+      compile.pageCountWarning =
+        `Il CV tailorizzato occupa ${compile.pageCount} pagine, contro ${canonicalPageCount} del CV originale — ` +
+        'probabile pagina in eccesso, quasi vuota, per testo troppo lungo. Controlla il PDF prima di inviarlo.';
+    }
+  }
+
   return {
     document,
     tailored: true,
@@ -307,6 +321,49 @@ async function attachUploadedCvPdf(userId, applicationId, canonical) {
     droppedSlots: [],
     compile: { compiled: true, pdfDocument },
   };
+}
+
+/**
+ * Compiles the CANONICAL (untailored) CV to find its own page count, purely
+ * as a comparison baseline — no document row created, no per-application
+ * artifact, just a throwaway probe compile in a temp dir. Used to catch a
+ * real gap found live: the ±5-character-per-slot budget bounds each patch
+ * individually but not the document's total length, so a few slots each a
+ * little longer (still within budget) can still shift word-wrapping enough
+ * to overflow onto an unwanted, mostly-blank extra page — something no
+ * per-slot check can catch, only a real post-compile page count can.
+ * Never throws: a failure here (e.g. no LaTeX engine) just means the
+ * comparison is skipped, not that tailoring itself fails.
+ *
+ * @param {{content: string, fileUrl?: string|null}} canonical
+ * @returns {Promise<number|null>}
+ */
+async function getCanonicalPageCount(canonical) {
+  try {
+    if (canonical.fileUrl) {
+      const absDir = resolveStoragePath(canonical.fileUrl);
+      const texPath = join(absDir, 'cv.tex');
+      const probePdfPath = join(absDir, `.page-count-probe-${randomUUID()}.pdf`);
+      try {
+        const report = await compileLatexFile(texPath, canonical.content, probePdfPath, true);
+        return report.compiled ? report.pdf?.pageCount ?? null : null;
+      } finally {
+        await rm(probePdfPath, { force: true }).catch(() => {});
+      }
+    }
+    const workDir = await mkdtemp(join(tmpdir(), 'career-ops-cv-canonical-probe-'));
+    try {
+      const texPath = join(workDir, 'cv.tex');
+      await writeFile(texPath, canonical.content, 'utf-8');
+      const pdfPath = join(workDir, 'cv.pdf');
+      const report = await compileLatexFile(texPath, canonical.content, pdfPath, true);
+      return report.compiled ? report.pdf?.pageCount ?? null : null;
+    } finally {
+      await rm(workDir, { recursive: true, force: true });
+    }
+  } catch {
+    return null;
+  }
 }
 
 function computeOverBudget(patches, slotById) {

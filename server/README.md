@@ -1071,6 +1071,21 @@ i soli span di prosa modificabili (bullet `\resumeItem`, valori skill) → un pr
 la lunghezza originale di ciascuno → **budget di sicurezza grafica ±5 caratteri per slot**, stesso
 vincolo (e stessa tolleranza) di `patch-latex-content.mjs`.
 
+**Tre bug reali trovati testando output reali dell'utente (D19 in `DECISIONS.md`):** (1) uno slot
+può già contenere un comando LaTeX come `\textit{Master Thesis:}` come propria etichetta — il
+prompt ora istruisce esplicitamente il modello a riprodurlo carattere per carattere e a raddoppiare
+ogni backslash nella risposta JSON (senza, `\t` in JSON valido decodifica a un carattere TAB, non
+ai due caratteri "\t", corrompendo silenziosamente l'etichetta — osservato in 3 varianti diverse su
+5 tentativi reali). (2) `generate-latex.mjs` ora ritenta con l'altro motore LaTeX se quello scelto
+crasha a runtime (Tectonic 0.16.9 crasha in modo riproducibile — `SIGABRT`, non solo un errore di
+compilazione — su documenti che usano `fontawesome5`, mentre `pdflatex` compila lo stesso contenuto
+senza problemi; prima solo un binario **mancante** attivava il fallback). (3) nuovo
+`getCanonicalPageCount()`: il budget ±5 caratteri limita ogni singola patch ma non la lunghezza
+totale del documento, quindi il CV può comunque traboccare su una pagina extra quasi vuota anche
+con ogni patch nel budget — il risultato del compile ora include un `pageCountWarning` onesto
+quando il CV tailorizzato ha più pagine del canonico stesso (confrontato dal vivo, mai un numero
+fisso assunto).
+
 **Retry automatico sul budget, non più un `422` secco (chiude il gap segnalato nella sessione
 precedente):** se una o più patch escono dal budget, `tailorCvForApplication` non fallisce più
 subito — chiede al modello premium di **riprovare solo gli slot in violazione** (fino a

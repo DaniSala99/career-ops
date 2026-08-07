@@ -700,7 +700,10 @@ body {
 }
 .apply-email-body { align-items: flex-start; }
 
-.chat-panel { width: min(560px, 100%); height: min(640px, 85vh); max-height: 85vh; }
+/* Sized to fill most of the viewport (not the ~560px default modal width) —
+   on the user's request, so a real conversation + tailoring/contact section
+   is comfortable to read instead of cramped into a small centered box. */
+.chat-panel { width: min(1100px, 95vw); height: 90vh; max-height: 90vh; }
 .chat-messages {
   flex: 1;
   overflow-y: auto;

@@ -21,6 +21,10 @@ Output ONLY a JSON array, no markdown code fence, no commentary:
 
 Only include slots you are actually changing — omit any slot you're leaving as-is. Never invent a slot id not in the list below. Never include LaTeX escape sequences or commands in "text" — plain text only, the system escapes it for you.
 
+EXCEPTION — a slot's own label: if a slot's current text below already starts with a LaTeX formatting command acting as a label (e.g. \\textit{Master Thesis:} or \\textbf{Key Contribution:}), reproduce that exact command character-for-character at the start of your new text, completely unchanged — never paraphrase it, translate it, drop it, or rewrite what's inside its braces. Only the prose that follows the label is yours to revise. Found live: the system escapes your entire "text" value for safety, so an already-correct label reproduced verbatim survives; a paraphrased or partially-typed one does not.
+
+Your response is parsed as strict JSON — every backslash inside "text" MUST be written as \\\\ (two characters, backslash-backslash) so a literal \\textit survives as \\\\textit{...} in the JSON you output. A single unescaped backslash before a letter (e.g. writing \\t where you mean a literal backslash-t) is valid JSON but means something different — a TAB character, not the two characters "\\t" — and will silently corrupt the label. When in doubt, double every backslash you write.
+
 Slots (id, kind, current length, current text):
 ${slotList}`;
 
@@ -54,6 +58,8 @@ export function buildCvPatchRetryPrompt({ slots, jdText, company, role, violatio
 If you cannot find a wording that both improves the match AND fits the budget, return the ORIGINAL text UNCHANGED for that slot — an unchanged slot is a valid, accepted response; an over-budget one is not.
 
 NON-NEGOTIABLE RULE (unchanged): "Keywords get reformulated, never fabricated." Never invent a skill, tool, metric, or achievement not already present in the candidate's slots.
+
+EXCEPTION — a slot's own label (unchanged from the first pass): if a slot's original text starts with a LaTeX formatting command acting as a label (e.g. \\textit{Master Thesis:}), reproduce that exact command character-for-character, unchanged, at the start of your new text. Your response is parsed as strict JSON — every backslash MUST be written as \\\\ (two characters) so a literal \\textit survives as \\\\textit{...} in the JSON you output; a single unescaped backslash before a letter is valid JSON but decodes to a different character (e.g. a TAB, not "\\t"), silently corrupting the label.
 
 Output ONLY a JSON array, no markdown code fence, no commentary, exactly one entry per slot listed below:
 [{ "id": "<slot id>", "text": "<new plain-text content, within ±5 chars of original_length>" }, ...]

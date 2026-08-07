@@ -140,39 +140,37 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
   const requestedProgram = pragmaMatch ? pragmaMatch[1].toLowerCase() : null;
   const engineOrder = requestedProgram === 'pdflatex' ? ['pdflatex', 'tectonic'] : ['tectonic', 'pdflatex'];
 
-  let engine = null;
-  for (const candidate of engineOrder) {
+  // Collect every available engine (not just the first) — needed below to
+  // fall back from tectonic to pdflatex on a runtime crash, not only when
+  // tectonic's binary is missing outright.
+  const available = engineOrder.filter((candidate) => {
     try {
       execFileSync(candidate, ['--version'], { stdio: 'pipe' });
-      engine = candidate;
-      break;
-    } catch { /* not found */ }
-  }
+      return true;
+    } catch {
+      return false;
+    }
+  });
 
-  if (!engine) {
+  if (available.length === 0) {
     report.compiled = false;
     report.compileError = 'No LaTeX engine found. Install tectonic (brew install tectonic) or pdflatex.';
     return report;
   }
 
-  report.engine = engine;
+  let tectonicCompilePath = null; // written lazily, only if tectonic is actually attempted
 
-  let compilePath = absPath;
-  if (engine === 'tectonic') {
-    const patched = content
-      .replace(/\\pdfgentounicode\s*=\s*\d+[^\n]*\n?/g, '')
-      .replace(/\\input\{glyphtounicode\}[^\n]*\n?/g, '');
-    compilePath = join(texDir, `${texBase}._tectonic.tex`);
-    await writeFile(compilePath, patched, 'utf-8');
-  }
-
-  try {
-    if (engine === 'tectonic') {
-      execFileSync('tectonic', ['--outdir', texDir, compilePath], {
-        cwd: texDir,
-        stdio: 'pipe',
-        timeout: 120_000,
-      });
+  /** Runs one engine; throws on failure (mirrors the previous inline logic). */
+  async function runEngine(engineName) {
+    if (engineName === 'tectonic') {
+      if (!tectonicCompilePath) {
+        const patched = content
+          .replace(/\\pdfgentounicode\s*=\s*\d+[^\n]*\n?/g, '')
+          .replace(/\\input\{glyphtounicode\}[^\n]*\n?/g, '');
+        tectonicCompilePath = join(texDir, `${texBase}._tectonic.tex`);
+        await writeFile(tectonicCompilePath, patched, 'utf-8');
+      }
+      execFileSync('tectonic', ['--outdir', texDir, tectonicCompilePath], { cwd: texDir, stdio: 'pipe', timeout: 120_000 });
     } else {
       const pdflatexArgs = [
         '-no-shell-escape',
@@ -184,7 +182,29 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
       execFileSync('pdflatex', pdflatexArgs, { cwd: texDir, stdio: 'pipe', timeout: 120_000 });
       execFileSync('pdflatex', pdflatexArgs, { cwd: texDir, stdio: 'pipe', timeout: 120_000 });
     }
+  }
 
+  // Try engines in order; on failure, fall through to the next available one
+  // instead of giving up immediately — found live: tectonic 0.16.9 crashes
+  // (SIGABRT, "free(): invalid pointer") on documents using the fontawesome5
+  // package, even though the exact same content compiles cleanly with
+  // pdflatex. Previously only a missing *binary* triggered a fallback; a
+  // runtime crash from an otherwise-present engine just failed outright.
+  let engine = null;
+  let lastErr = null;
+  for (const candidate of available) {
+    try {
+      await runEngine(candidate);
+      engine = candidate;
+      break;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  report.engine = engine ?? available[available.length - 1];
+
+  if (engine) {
     report.compiled = true;
 
     // pdflatex/tectonic both report "Output written on X.pdf (N page(s), ...)"
@@ -203,9 +223,9 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
         report.compiledPageCount = parseInt(pagesMatch[1], 10);
       }
     } catch { /* no log, or unexpected format — leave compiledPageCount unset */ }
-  } catch (err) {
+  } else {
     const logPath = join(texDir, `${texBase}.log`);
-    let latexError = err.message;
+    let latexError = lastErr?.message ?? 'compilation failed';
     try {
       const log = await readFile(logPath, 'utf-8');
       const errorLines = log.split('\n').filter(l => l.startsWith('!'));
@@ -219,7 +239,7 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
   }
 
   if (report.compiled) {
-    const compileBase = basename(compilePath, '.tex');
+    const compileBase = engine === 'tectonic' ? basename(tectonicCompilePath, '.tex') : texBase;
     const compiledPdf = join(texDir, `${compileBase}.pdf`);
 
     try {
@@ -251,7 +271,7 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
       await rm(join(texDir, `${compileBase}${ext}`)).catch(() => {});
     }
     if (engine === 'tectonic') {
-      await rm(compilePath).catch(() => {});
+      await rm(tectonicCompilePath).catch(() => {});
     }
   }
 
