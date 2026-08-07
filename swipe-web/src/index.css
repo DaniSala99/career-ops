@@ -181,7 +181,6 @@ body {
 }
 .badge-like { left: 20px; color: var(--like); border-color: var(--like); }
 .badge-nope { right: 20px; color: var(--nope); border-color: var(--nope); transform: rotate(12deg); }
-.badge-super { left: 50%; transform: translateX(-50%); color: var(--super); border-color: var(--super); top: 8px; }
 
 .swipe-actions {
   display: flex;
@@ -198,7 +197,6 @@ body {
 }
 .action-btn.nope { color: var(--nope); }
 .action-btn.like { color: var(--like); }
-.action-btn.super { color: var(--super); }
 
 /* ── tracker ────────────────────────────────────────────────────────── */
 

@@ -14,12 +14,12 @@ const FUNNEL_LABELS: Record<ApplicationStatus, string> = {
 };
 const FUNNEL_COLORS = ['--funnel-1', '--funnel-2', '--funnel-3', '--funnel-4', '--funnel-5', '--funnel-6'];
 
-const SWIPE_DIRECTIONS: SwipeDirection[] = ['right', 'up', 'left', 'save'];
+const SWIPE_DIRECTIONS: SwipeDirection[] = ['right', 'left'];
 const SWIPE_LABELS: Record<SwipeDirection, string> = {
-  right: 'Mi interessa', up: 'Super', left: 'Scarta', save: 'Salvate',
+  right: 'Mi interessa', left: 'Scarta',
 };
 const SWIPE_COLORS: Record<SwipeDirection, string> = {
-  right: 'var(--like)', up: 'var(--super)', left: 'var(--nope)', save: 'var(--save)',
+  right: 'var(--like)', left: 'var(--nope)',
 };
 
 function BarChart({ title, rows }: { title: string; rows: Array<{ label: string; value: number; color: string }> }) {

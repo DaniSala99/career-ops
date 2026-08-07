@@ -131,6 +131,23 @@ curl http://localhost:3000/health
 Per fermare l'infrastruttura Docker: `npm run infra:down` (i dati restano nei volumi Docker
 `career-ops-server_careerops_pg_data` / `..._careerops_redis_data` finché non li rimuovi esplicitamente).
 
+**Avvio "smart" (`npm run dev:up`, in `server/`):** orchestrata i passi 1/5/6 sopra (minus il
+worker, opzionale) in un colpo solo — `scripts/dev-up.mjs` avvia l'infra Docker, il backend e
+`swipe-web` in background (log in `server/.dev-logs/`, gitignored), è **idempotente** (se una
+porta è già occupata la riusa invece di duplicare il processo, e avvisa se il processo che la
+tiene non sembra un `node --watch` fresco — mitiga la classe di bug descritta sotto, non la
+elimina: resta comunque buona norma verificare `ss -tlnp` prima di fidarsi di un test dal vivo).
+**In una GitHub Codespace**, applica anche due fixup automatici scoperti da un `"failed to
+fetch"` ricorrente all'avvio dell'app in browser: (1) la porta 3000 (API) di default è forwarded
+come **privata** — un `fetch()` in background dalla SPA su quella porta finisce contro il
+redirect di login GitHub invece che contro l'API, e il browser lo riporta come un generico
+"failed to fetch" (nessun header CORS sul redirect); lo script la imposta **pubblica** via `gh
+codespace ports visibility 3000:public` (la porta 5173 del frontend può restare privata: la
+navigazione a pagina intera completa l'handshake OAuth di GitHub senza problemi). (2)
+rigenera `swipe-web/.env.local`'s `VITE_API_URL` e aggiunge l'origin frontend forwarded a
+`AUTH_TRUSTED_ORIGINS` in `server/.env`, così un nome-Codespace diverso (dopo un rebuild) non
+lascia quei valori stantii puntati al Codespace sbagliato.
+
 > **Nota Windows:** se Docker Desktop è installato in modalità "solo utente corrente" (percorso
 > tipo `%LOCALAPPDATA%\Programs\DockerDesktop`), il suo `resources\bin` potrebbe non finire nel
 > PATH di ogni terminale. Se `docker`/`docker compose` non vengono trovati, aggiungi quella
@@ -519,10 +536,16 @@ digest; un flag, nessuna colonna nuova).
   Il subject si compone dinamicamente dalle sezioni effettivamente presenti (`"3 nuove offerte · 1
   follow-up in scadenza — career-ops"`), mai un conteggio fisso a zero.
 - `swipes/repo.mjs` + `routes.mjs` — `POST /swipes` (`{jobId, direction, reason?}`,
-  `requireAuth`) idempotente su `(userId, jobId)`, `GET /swipes`. Route minima costruita ora
-  perché i link one-click del digest non avrebbero altrimenti dove scrivere — lo swipe-stack
-  completo resta Fase 4. **Uno swipe destra/su ora crea anche un'application tracciata**
-  (`createApplication`, `modules/applications`), centralizzato dentro `createSwipe` stesso —
+  `requireAuth`) idempotente su `(userId, jobId)`, `GET /swipes`. **Binario dal 2026-08-07 (D17
+  in `DECISIONS.md`, supersede il precedente set a quattro direzioni destra/sinistra/su/salva):**
+  `direction` accetta solo `'left'|'right'` (validazione zod in `routes.mjs`); l'enum Postgres
+  `swipe_direction` mantiene comunque `up`/`save` come valori di tipo per le righe storiche, mai
+  più scritti da un client. Route minima costruita ora perché i link one-click del digest non
+  avrebbero altrimenti dove scrivere — lo swipe-stack completo resta Fase 4. **Uno swipe destra
+  ora crea anche un'application tracciata** (`createApplication`, `modules/applications`) e —
+  dal 2026-08-07 — **avvia automaticamente il tailoring di CV e cover letter** (D17,
+  `modules/tailor/auto-trigger.mjs`, vedi la sezione `modules/tailor` sotto), centralizzato
+  dentro `createSwipe` stesso —
   vedi il commento in `repo.mjs` e `DECISIONS.md` D5 per il perché (chiudeva un'inconsistenza:
   vedi sotto). Non gira mai sul percorso idempotente-di-ritorno: la direzione di uno swipe non
   cambia mai dopo il fatto, quindi se un'application andava creata lo era già, la prima volta.
@@ -938,8 +961,8 @@ riavviarsi da solo).
 
 ### `modules/apply-analysis/trigger.mjs` — collegamento al flusso swipe
 
-`triggerApplyAnalysis(jobId)`, chiamato da `swipes/repo.mjs`'s `createSwipe` su ogni swipe
-destra/su (stesso punto in cui viene già creata l'application) — **fire-and-forget, mai atteso**:
+`triggerApplyAnalysis(jobId)`, chiamato da `swipes/repo.mjs`'s `createSwipe` su ogni swipe destra
+(stesso punto in cui viene già creata l'application) — **fire-and-forget, mai atteso**:
 un'ispezione Playwright reale ha impiegato 3-7s in questa sessione, troppo lento per bloccare la
 risposta di uno swipe. Salta il lavoro se un'analisi esiste già per quel job (`apply_analyses` è
 per-JOB — se un utente l'ha già innescata, un secondo utente che fa like sullo stesso job non deve
@@ -983,6 +1006,25 @@ canonico; ogni application lo tailorizza **in place**, patchando solo le sezioni
 `modes/latex-tex.md`/`modes/cover-letter-tex.md` (`lib/latex-content.mjs`,
 `lib/letter-content.mjs`), non una reinvenzione — vedi D8 per il perché (anche del perché solo
 LaTeX, non HTML, e perché la cover letter è un bundle a 3 file, non un file singolo).
+
+**`auto-trigger.mjs` (D17, 2026-08-07):** un swipe destra ("mi interessa") ora avvia
+automaticamente sia `tailorCvForApplication` sia `tailorCoverLetterForApplication` — le stesse
+funzioni di sotto, nessuna logica duplicata — fire-and-forget (mai atteso dal chiamante,
+`swipes/repo.mjs`'s `createSwipe`), in parallelo e indipendentemente l'uno dall'altro (un
+documento canonico mancante non blocca l'altro). Ogni successo aggiunge un messaggio di conferma
+nella chat dell'application (`modules/chat`); ogni fallimento (incluso il caso comune "nessun
+documento canonico ancora caricato" al primo swipe di un utente nuovo) viene solo loggato, mai
+un errore che rompe lo swipe. Sovrascrive esplicitamente D9 ("sempre un'azione deliberata") su
+richiesta diretta dell'utente — vedi D17 in `DECISIONS.md` per il ragionamento completo e la nota
+di costo (nessun tetto di spesa dedicato a questo trigger). I bottoni manuali "Tailor CV"/"Tailor
+Cover letter" del Tracker restano invariati, come fallback o per un secondo giro dopo un
+aggiornamento del profilo.
+
+Verificato dal vivo contro Postgres reale in due scenari: un job con JD insufficiente ha prodotto
+un `InsufficientJdError` catturato e loggato per entrambi i documenti, senza rompere lo swipe
+(`POST /swipes` risponde comunque `201` in ~100ms); un job con JD abbastanza lunga ha fatto
+raggiungere a entrambe le chiamate il vero confine Anthropic (`401 invalid x-api-key`), lo stesso
+standard di ogni altro modulo LLM di questo progetto.
 
 #### CV (`run-cv-tailor.mjs`)
 
@@ -1578,22 +1620,24 @@ Risultato/Differenze/PDF resta esattamente com'era, la chat si aggiunge sopra, n
 Una conversazione per application (`applicationId` è la chiave, nessuna tabella "conversations" a
 parte).
 
-**Seed automatico a costo zero** (`seed.mjs`): ogni swipe destra/su innesca `triggerChatSeed`
+**Seed automatico a costo zero** (`seed.mjs`): ogni swipe destra innesca `triggerChatSeed`
 (fire-and-forget, stesso pattern di `apply-analysis/trigger.mjs`), che scrive il messaggio di
 apertura riusando il **report di valutazione già calcolato** dalla pipeline giornaliera — nessuna
 chiamata LLM aggiuntiva. Se non esiste ancora una valutazione, un messaggio di fallback onesto lo
 dice, senza inventare un riassunto. Idempotente: non fa nulla se la chat ha già messaggi.
 
-**CV/cover letter restano un'azione deliberata anche in chat** (`POST /chat/:id/regenerate-cv`,
-`.../regenerate-cover-letter`) — **mai** generati automaticamente allo swipe. La visione originale
-dell'utente chiedeva la generazione automatica di entrambi ad ogni like; sottoposto esplicitamente
-e respinto (D9/D11.3): due chiamate premium non gated su ogni swipe, senza alcun budget cap
-esistente per questo percorso. **Nota aggiunta in fase di merge (D14):** le due route chiamano ora
-`tailorCvForApplication`/`tailorCoverLetterForApplication` — le stesse funzioni D8 di tailoring
-in-place (`run-cv-tailor.mjs`/`run-cover-letter-tailor.mjs`), non le funzioni da-zero della
-formulazione originale — hanno perso il parametro `extraInstructions` (D8 non ha un punto di
-innesto equivalente) e il risultato si vede dalla stessa `TailorActions` del Tracker, non da un
-modale aperto dalla chat.
+**CV/cover letter restano azionabili anche da dentro la chat** (`POST /chat/:id/regenerate-cv`,
+`.../regenerate-cover-letter`) come rigenerazione manuale — ma **dal 2026-08-07 (D17 in
+`DECISIONS.md`, che sovrascrive esplicitamente questa stessa sezione com'era prima) lo stesso
+swipe destra che innesca il seed della chat innesca ANCHE il tailoring automatico** di entrambi i
+documenti (`modules/tailor/auto-trigger.mjs`, fire-and-forget, in parallelo e indipendente — vedi
+sotto), su richiesta esplicita dell'utente che rovescia la scelta fatta in D9/D11.3 ("sempre
+un'azione deliberata, mai due chiamate premium non gated su ogni like"). Le due route di
+rigenerazione manuale chiamano `tailorCvForApplication`/`tailorCoverLetterForApplication` — le
+stesse funzioni D8 di tailoring in-place (`run-cv-tailor.mjs`/`run-cover-letter-tailor.mjs`) che
+l'auto-trigger chiama anche lui, nessuna logica duplicata — hanno perso il parametro
+`extraInstructions` della formulazione originale (D8 non ha un punto di innesto equivalente) e il
+risultato si vede dalla stessa `TailorActions` del Tracker, non da un modale aperto dalla chat.
 
 **Q&A libera** (`POST /chat/:id`, `chat-prompt.mjs` + `run-chat.mjs`): tier **economy**, non premium
 — a differenza delle azioni di generazione documento (singole, ad alto valore), una chat può avere
@@ -1895,7 +1939,8 @@ route reale sopra queste tabelle.
       manuale (`modules/apply-analysis` + `lib/headless-browser.mjs`) — euristica per-vendor +
       ispezione Playwright del form reale, verificato dal vivo su 3 casi reali distinti
       (Greenhouse → `assisted`, Lever → `manual` con hCaptcha reale, Workday → `manual` istantaneo
-      via euristica). Ora innescato automaticamente da uno swipe destra/su
+      via euristica). Ora innescato automaticamente da uno swipe destra (binario dal 2026-08-07,
+      D17 — non più anche "su", quella direzione non esiste più)
       (`modules/apply-analysis/trigger.mjs`, fire-and-forget) ed esposto nel tracker via LEFT JOIN
       (`modules/applications`). 3 bug reali trovati e corretti in totale (vedi sezioni
       `lib/headless-browser.mjs`, `modules/apply-analysis`, `modules/apply-analysis/trigger.mjs`

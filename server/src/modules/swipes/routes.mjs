@@ -5,9 +5,13 @@ import { getDiscardInsights } from './insights.mjs';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+// Binary swipe only (D17, server/DECISIONS.md — supersedes D9): 'up'/'save'
+// are no longer accepted from a client. The 'up'/'save' Postgres enum values
+// stay valid at the DB type level for historical rows (see D17), but the app
+// never writes them again.
 const swipeSchema = z.object({
   jobId: z.string().regex(UUID_RE, 'jobId must be a UUID'),
-  direction: z.enum(['left', 'right', 'up', 'save']),
+  direction: z.enum(['left', 'right']),
   reason: z.string().max(2000).optional(),
 }).strict();
 

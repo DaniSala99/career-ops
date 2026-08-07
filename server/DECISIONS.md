@@ -984,6 +984,75 @@ ne ha trovati diversi in più oltre ai 2 già notati da Task 11):**
     chiuso per la chiamata LLM. Stessa classe di rischio, molto meno probabile, non corretta in
     questa sessione.
 
+## D17 — Swipe binario (sì/no) e tailoring automatico su "mi interessa" (supersede D9)
+
+**Decisione (2026-08-07, richiesta esplicita dell'utente):** lo swipe deck di `swipe-web/` passa da
+quattro direzioni (destra "mi interessa", sinistra "scarta", su "super interesse", "salva per dopo")
+a due sole: **sì** (destra) e **no** (sinistra). Un "mi interessa" ora avvia automaticamente sia il
+tailoring del CV che quello della cover letter (D8, patch in-place LaTeX) — **questo sovrascrive
+esplicitamente D9**, che aveva scelto "sempre un'azione deliberata dentro la chat" proprio per evitare
+due chiamate LLM premium non gated ad ogni swipe destra.
+
+**Cosa cambia:**
+- **Frontend** — `SwipeCard.tsx`: drag ristretto all'asse orizzontale (`drag="x"`), via soglia/badge/
+  motion-value verticale "Super". `SwipePage.tsx`: due bottoni soli (✖/❤). `SwipeDirection` ristretto
+  a `'left' | 'right'` ovunque, incluso il grafico "Esiti dello swipe" in `AnalyticsPage.tsx`.
+- **Backend** — nuovo `modules/tailor/auto-trigger.mjs`'s `triggerAutoTailoring(userId,
+  applicationId)`, fire-and-forget (stesso contratto di `apply-analysis/trigger.mjs` e
+  `chat/seed.mjs`), agganciato in `swipes/repo.mjs`'s `createSwipe` subito dopo `triggerChatSeed`,
+  solo su `direction === 'right'` (l'`|| direction === 'up'` di prima è stato tolto, ormai
+  irraggiungibile). Lancia `tailorCvForApplication`/`tailorCoverLetterForApplication` **in
+  parallelo e indipendentemente** (un documento canonico mancante non blocca l'altro); ogni successo
+  aggiunge un messaggio di conferma nella chat (stesso testo/pattern di
+  `regenerateCvViaChat`/`regenerateCoverLetterViaChat`), ogni fallimento viene solo loggato — mai un
+  errore che rompe lo swipe (`POST /swipes` risponde comunque in ~100ms, prima ancora che il
+  tailoring finisca).
+- **`swipes/routes.mjs`**: la validazione zod accetta solo `z.enum(['left', 'right'])` — un client che
+  mandasse ancora `up`/`save` riceve `400`.
+- **I bottoni manuali "Tailor CV"/"Tailor Cover letter" del Tracker restano invariati** — utili per un
+  secondo giro dopo un aggiornamento del profilo, o come fallback se l'auto-trigger è scattato prima
+  che i documenti canonici fossero caricati.
+
+**Cosa NON è stato toccato, deliberatamente:**
+- **L'enum Postgres `swipe_direction`** resta `['left', 'right', 'up', 'save']` a livello di tipo DB —
+  restringerlo richiederebbe ricreare il tipo (nessun `ALTER TYPE ... DROP VALUE` diretto) per zero
+  beneficio pratico, dato che la validazione app-level già impedisce a un nuovo swipe di scrivere
+  `up`/`save`.
+- **Nessun tetto di spesa dedicato** per il nuovo trigger — ogni "mi interessa" con documenti
+  canonici già caricati costa ora sempre 2 chiamate premium, non capate (`pipeline/budget.mjs` copre
+  solo `evaluate`). Segnalato esplicitamente all'utente durante il brainstorming, non aggiunto perché
+  non richiesto.
+- **Nessun link "salva"/"super" esisteva già nel digest email** (`mail/digest-template.mjs` ha sempre
+  avuto solo "❤️ Mi interessa") — nessuna modifica necessaria lì.
+
+**Dati di test:** su richiesta esplicita dell'utente, tutti i dati di test dell'utente dev
+precedenti a questa decisione sono stati svuotati (`npm run reset-dev-data`, nuovo script
+`scripts/reset-dev-data.mjs`) — `evaluations`/`swipes`/`applications`/`chat_messages`/`documents`/
+`contact_lookups` per l'utente dev, più la tabella globale `apply_analyses` (si rigenera da sola al
+prossimo swipe destra). Non toccati: `users`, `search_profiles`, `llm_credentials`/
+`apollo_credentials`, `applicant_profiles`, `jobs`.
+
+**Verificato end-to-end in questo ambiente contro Postgres reale:** `node --check` su tutti i file
+server toccati, `tsc -b`/`oxlint` puliti su `swipe-web/`; un vero swipe destra via browser
+Playwright reale ha mostrato solo 2 bottoni (`["Scarta", "Mi interessa"]`), zero elementi
+`.badge-super` nel DOM, drag orizzontale funzionante, e `POST /swipes` rispondere `201` in ~100ms
+senza attendere il tailoring. Il trigger stesso verificato in due scenari reali: (1) un job senza
+JD sufficiente → `InsufficientJdError` catturato e loggato correttamente per entrambi i documenti,
+senza rompere lo swipe; (2) un job con JD sintetica abbastanza lunga → entrambe le chiamate hanno
+raggiunto il vero confine Anthropic (`401 invalid x-api-key`), lo stesso standard "confine reale
+raggiunto" di ogni altro modulo LLM di questo progetto.
+
+**Un bug operativo reale, non di codice, catturato durante questa stessa verifica — la stessa classe
+già documentata più volte in questo file:** il processo `node --watch src/app.mjs` avviato da
+`scripts/dev-up.mjs` **non ha ricaricato** dopo le modifiche a `swipes/repo.mjs` (nuovo import) — il
+PID che teneva la porta 3000 aveva lo stesso orario di avvio del processo originale, ~15 minuti
+*prima* delle modifiche. Il primo giro di verifica è quindi girato contro codice vecchio (nessun log
+`[tailor] auto-trigger`, nessuna riga generata). Catturato solo confrontando `ps -p <pid> -o lstart=`
+con l'orario di modifica dei file (non un riavvio "a fiducia"), poi risolto uccidendo il processo e
+riavviando pulito con `scripts/dev-up.mjs`. Motivo esatto non diagnosticato (Node's `--watch`
+dovrebbe rilevare la modifica a un file già nel grafo delle dipendenze) — resta un gap operativo da
+tenere a mente, non solo un rischio teorico.
+
 ## Decisioni rimandate — stato
 
 Le tre righe di questa tabella (scritta prima di iniziare a scrivere codice) sono ora tutte

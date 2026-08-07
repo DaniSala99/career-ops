@@ -236,6 +236,46 @@ load-bearing enough to block the merge. Plan workspace deleted per the skill's o
 the final review came back clean; the record now lives in the 20 commits (`c9078b7..d1d6992`) and
 in D16.
 
+**A same-day session (2026-08-07) first fixed a recurring app-launch problem, then simplified the
+swipe UX on explicit user request.** Launching the app to review it hit a "failed to fetch" the user
+said had happened before — diagnosed as this GitHub Codespace's port 3000 (the API) defaulting to
+*private* forwarding, so the SPA's background `fetch()` calls hit a GitHub-auth redirect instead of
+the API (no CORS headers on that redirect, reported by the browser as a generic network failure).
+Fixed for this session (`gh codespace ports visibility 3000:public`) and made durable via a new
+`server/scripts/dev-up.mjs` (`npm run dev:up`) that brings up infra + backend + frontend
+idempotently and, in a Codespace, re-applies the port-visibility fix and regenerates
+`swipe-web/.env.local`'s `VITE_API_URL`/`server/.env`'s `AUTH_TRUSTED_ORIGINS` from the *current*
+Codespace name automatically — so a rebuild (new Codespace name) can't silently reintroduce the same
+failure. Building it caught its own bug: a first version's "is this process stale?" check produced a
+false positive against Node's own `--watch` supervisor (whose child process, the one actually holding
+the port, never shows `--watch` in its own command line) — fixed by walking the parent process chain
+instead of checking only the port-holding PID.
+
+The user then asked, after seeing the app running, to simplify the swipe deck from four gestures
+(right/left/up/save) to two (sì/no), with a right swipe ("mi interessa") now automatically triggering
+CV + cover letter tailoring — reversing D9's explicit "always a deliberate, user-initiated action"
+stance, recorded as **D17** in `server/DECISIONS.md` rather than silently overwritten. Went through
+`superpowers:brainstorming` first (a design doc at
+`docs/superpowers/specs/2026-08-07-binary-swipe-auto-tailor-design.md`) since this both changes
+existing UX and adds new automatic LLM-cost behavior. New `modules/tailor/auto-trigger.mjs` fires
+both tailoring calls fire-and-forget (same contract as `apply-analysis/trigger.mjs`/`chat/seed.mjs`)
+from `swipes/repo.mjs`'s `createSwipe`, independently in parallel, posting a confirmation chat
+message on success and only logging (never surfacing as a swipe error) on failure — verified live
+against real Postgres in two scenarios: a job with too little JD text produced a caught
+`InsufficientJdError` for both documents without breaking the swipe (`POST /swipes` still `201` in
+~100ms), and a job with a real-length JD reached the actual Anthropic boundary (`401 invalid
+x-api-key`) for both, the same "reached the real external boundary" bar every LLM-touching module in
+this project is held to. Building this caught the exact stale-process class this project's own
+`server/README.md` warns about a fourth-plus time, this time self-inflicted: the running
+`node --watch` process didn't reload after the new code (confirmed via `ps -p <pid> -o lstart=`
+predating the edits, not by trusting a "success" result), so the first verification pass silently ran
+against pre-change code — caught, and fixed by restarting via the new `dev-up.mjs`. On the user's
+explicit request, all of the dev user's prior test data was then wiped via a new, reusable
+`npm run reset-dev-data` (`server/scripts/reset-dev-data.mjs`) — scoped to evaluations, swipes,
+applications, chat messages, documents, and contact lookups for that user, plus the global
+`apply_analyses` table (regenerates itself on the next right-swipe) — leaving the account,
+search profiles, BYOK credentials, and shared scan data untouched, ready for a clean testing pass.
+
 Note: this section lives in `CLAUDE.md` (not `modes/_custom.md`) specifically so it travels with
 `git clone`/Codespaces — `modes/_custom.md` is gitignored (local-machine-only by design, see its
 own header), which defeats the point of "read this automatically on a fresh clone." The tradeoff:

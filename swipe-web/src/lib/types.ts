@@ -33,7 +33,7 @@ export interface EvaluationEntry {
   job: Job;
 }
 
-export type SwipeDirection = 'left' | 'right' | 'up' | 'save';
+export type SwipeDirection = 'left' | 'right';
 
 export type ApplicationStatus =
   | 'evaluated' | 'applied' | 'responded' | 'interview'

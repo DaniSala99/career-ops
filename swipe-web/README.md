@@ -64,17 +64,25 @@ error, check the terminal for the real port and update `AUTH_TRUSTED_ORIGINS` to
 - **Swipe** (`src/pages/SwipePage.tsx`, `src/components/SwipeCard.tsx`) — fetches
   `GET /evaluate` (today's ranking, already excludes swiped jobs — see
   `evaluations-repo.mjs`'s `listTopEvaluations`), renders a draggable card stack.
-  Drag right/left/up maps to `POST /swipes` with `direction: 'right'|'left'|'up'`;
-  a "save for later" button sends `direction: 'save'`. A right/up swipe also gets
-  tracked as an application so it immediately shows up in the tracker, per the
-  roadmap's Fase 4.2 description of what a "like" gesture should do — but that
-  "also track it" logic lives **server-side** now (`swipes/repo.mjs`'s
-  `createSwipe`, see `server/README.md`'s `modules/swipes` section and
-  `server/DECISIONS.md` D5), not here. This page just calls `POST /swipes` and
-  reads the `application` field back if one was created; it used to also call
-  `POST /applications` itself, which meant the digest email's one-click
+  **Binary decision only (D17, `server/DECISIONS.md`, supersedes the earlier
+  four-way right/left/up/save gesture set):** drag is horizontal-only
+  (`drag="x"`), mapping to `POST /swipes` with `direction: 'right'|'left'` —
+  two buttons only (✖ Scarta / ❤ Mi interessa), no "super"/"save for later".
+  A right swipe ("mi interessa") also gets tracked as an application so it
+  immediately shows up in the tracker, per the roadmap's Fase 4.2 description
+  of what a "like" gesture should do — but that "also track it" logic lives
+  **server-side** now (`swipes/repo.mjs`'s `createSwipe`, see
+  `server/README.md`'s `modules/swipes` section and `server/DECISIONS.md`
+  D5), not here. This page just calls `POST /swipes` and reads the
+  `application` field back if one was created; it used to also call `POST
+  /applications` itself, which meant the digest email's one-click
   "interested" link (a different client hitting the same `createSwipe`) never
-  created an application — that inconsistency is what moved the logic server-side.
+  created an application — that inconsistency is what moved the logic
+  server-side. **Since D17, the same right swipe also fires CV + cover
+  letter tailoring automatically** (`modules/tailor/auto-trigger.mjs`,
+  fire-and-forget, never blocking the swipe response) — see
+  `server/README.md`'s `modules/tailor` section and D17 for the full
+  rationale and what it supersedes (D9's "always a deliberate action").
 - **Tracker — kanban board** (`src/pages/TrackerPage.tsx`, Fase 4.4) — `GET /applications`
   grouped into columns by status: six forward-funnel columns (evaluated → applied →
   responded → interview → offer → hired) plus a collapsed "Chiuse" section for the
@@ -98,7 +106,7 @@ error, check the terminal for the real port and update `AUTH_TRUSTED_ORIGINS` to
   candidatura" link instead, which `POST`s `/apply-analysis/:jobId` on demand
   and re-fetches the list ~5s later (the real Playwright inspection took 3-7s
   while building it — see `server/README.md`'s `modules/apply-analysis`).
-  Normally this never needs to be clicked: a right/up swipe already triggers
+  Normally this never needs to be clicked: a right swipe already triggers
   the same analysis server-side, fire-and-forget — the manual button exists
   for applications tracked before that wiring existed, or a re-run after an
   ATS changes its form.
@@ -222,9 +230,11 @@ error, check the terminal for the real port and update `AUTH_TRUSTED_ORIGINS` to
   letter" buttons call, no separate generation path. Free-form questions
   ("Invia") hit `POST /chat/:id`, rendered as markdown bubbles (user
   messages right-aligned/blue, assistant left-aligned/bordered). The
-  conversation is auto-seeded server-side on a right/up swipe (zero LLM
+  conversation is auto-seeded server-side on a right swipe (zero LLM
   cost, reusing the already-computed evaluation report) — this component
-  only reads/appends, it never triggers that seed itself.
+  only reads/appends, it never triggers that seed itself. Since D17, the
+  same right swipe also fires CV/cover letter tailoring automatically, whose
+  confirmation messages land in this same conversation once ready.
 - **Score detail (tap-to-flip)** (`SwipeCard.tsx`) — tapping the card (framer-motion's
   own `onTap` gesture, not `onClick` — it coexists with `drag` on the same element
   instead of firing on every drag release) flips it to show the full evaluation
@@ -612,6 +622,26 @@ which the prior fix's method list didn't cover. Fixed in `lib/api.ts`
 again (`DELETE` added to the list) — see server/README.md's `modules/llm`
 for the matching server-side root-cause fix a direct curl repro against
 `DELETE /search-profiles/:id` showed was needed independent of any client.
+
+## Verified (binary swipe + auto-tailoring on "mi interessa" — D17)
+
+A real Playwright browser drove the simplified swipe deck against the real backend: `.swipe-actions`
+rendered exactly 2 buttons (`["Scarta", "Mi interessa"]`), zero `.badge-super` elements in the DOM,
+and a real horizontal mouse-drag past the threshold recorded a `right` swipe correctly — `POST
+/swipes` responded `201` in ~100ms, confirming the new auto-tailoring trigger doesn't block the
+swipe response. The trigger itself (`modules/tailor/auto-trigger.mjs`) was verified in two real
+scenarios against Postgres: a job with insufficient JD text produced a caught, logged
+`InsufficientJdError` for both CV and cover letter without breaking the swipe; a job with a real-
+length JD reached the actual Anthropic API boundary (`401 invalid x-api-key`) for both, same
+standard as every other LLM-touching module in this project. See `server/DECISIONS.md` D17 for the
+full design and the reasoning for superseding D9.
+
+**A real operational bug caught during this same verification, same class documented several times
+elsewhere in this file:** the `node --watch src/app.mjs` process didn't reload after the backend
+code changes — `ps -p <pid> -o lstart=` showed the running process started ~15 minutes *before* the
+edits, so the first verification pass silently ran against pre-change code (no auto-trigger log
+lines at all). Caught by comparing process start time against file mtimes, not by trusting a
+"success" result; fixed by killing the stale process and restarting via `scripts/dev-up.mjs`.
 
 ## What's not here yet (honest gaps, not silent ones)
 

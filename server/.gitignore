@@ -6,3 +6,6 @@
 # Local-disk document storage (Fase 6, D7 in DECISIONS.md) — rendered PDFs
 # and other per-user artifacts, meaningless on another machine.
 storage/
+
+# Logs from scripts/dev-up.mjs's background server/frontend processes.
+.dev-logs/

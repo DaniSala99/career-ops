@@ -6,7 +6,6 @@ import { stripScoreSummary } from '../lib/report';
 import type { EvaluationEntry, SwipeDirection } from '../lib/types';
 
 const SWIPE_X_THRESHOLD = 120;
-const SWIPE_UP_THRESHOLD = 100;
 
 interface Props {
   entry: EvaluationEntry;
@@ -19,16 +18,12 @@ export function SwipeCard({ entry, isTop, zIndex, onDecide }: Props) {
   const { evaluation, job } = entry;
   const [flipped, setFlipped] = useState(false);
   const x = useMotionValue(0);
-  const y = useMotionValue(0);
   const rotate = useTransform(x, [-200, 200], [-15, 15]);
   const likeOpacity = useTransform(x, [20, SWIPE_X_THRESHOLD], [0, 1]);
   const nopeOpacity = useTransform(x, [-SWIPE_X_THRESHOLD, -20], [1, 0]);
-  const superOpacity = useTransform(y, [-SWIPE_UP_THRESHOLD, -20], [1, 0]);
 
-  function handleDragEnd(_: unknown, info: { offset: { x: number; y: number } }) {
-    if (info.offset.y < -SWIPE_UP_THRESHOLD) {
-      onDecide('up');
-    } else if (info.offset.x > SWIPE_X_THRESHOLD) {
+  function handleDragEnd(_: unknown, info: { offset: { x: number } }) {
+    if (info.offset.x > SWIPE_X_THRESHOLD) {
       onDecide('right');
     } else if (info.offset.x < -SWIPE_X_THRESHOLD) {
       onDecide('left');
@@ -57,10 +52,12 @@ export function SwipeCard({ entry, isTop, zIndex, onDecide }: Props) {
       // unreachable. Confirmed as a real bug via a live drag test (mouse
       // events landed on a non-draggable card and produced no swipe at all),
       // not a hypothetical — this is the fix.
-      style={{ x, y, rotate, zIndex }}
-      // Disabled while flipped: dragging the card away while reading the
-      // detail view is disorienting — tap again to flip back, then swipe.
-      drag={isTop && !flipped}
+      style={{ x, rotate, zIndex }}
+      // Binary decision only (sì/no) — drag is horizontal-only, no vertical
+      // "super" gesture. Disabled while flipped: dragging the card away
+      // while reading the detail view is disorienting — tap again to flip
+      // back, then swipe.
+      drag={isTop && !flipped ? 'x' : false}
       dragElastic={0.6}
       onDragEnd={handleDragEnd}
       onTap={handleTap}
@@ -73,7 +70,6 @@ export function SwipeCard({ entry, isTop, zIndex, onDecide }: Props) {
         <>
           <motion.div className="badge badge-like" style={{ opacity: likeOpacity }}>MI INTERESSA</motion.div>
           <motion.div className="badge badge-nope" style={{ opacity: nopeOpacity }}>SCARTA</motion.div>
-          <motion.div className="badge badge-super" style={{ opacity: superOpacity }}>SUPER</motion.div>
         </>
       )}
 

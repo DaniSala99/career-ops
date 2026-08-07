@@ -133,8 +133,6 @@ export function SwipePage({ onGoToSettings }: Props) {
 
       <div className="swipe-actions">
         <button className="action-btn nope" onClick={() => handleDecide(visible[0], 'left')} aria-label="Scarta">✖</button>
-        <button className="action-btn save" onClick={() => handleDecide(visible[0], 'save')} aria-label="Salva per dopo">⏱</button>
-        <button className="action-btn super" onClick={() => handleDecide(visible[0], 'up')} aria-label="Super interesse">⭐</button>
         <button className="action-btn like" onClick={() => handleDecide(visible[0], 'right')} aria-label="Mi interessa">❤</button>
       </div>
     </div>

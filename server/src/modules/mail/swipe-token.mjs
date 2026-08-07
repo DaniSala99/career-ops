@@ -15,7 +15,7 @@ function sign(payloadB64) {
 }
 
 /**
- * @param {{userId: string, jobId: string, direction: 'left'|'right'|'up'|'save'}} params
+ * @param {{userId: string, jobId: string, direction: 'left'|'right'}} params
  * @returns {string} `<payload>.<signature>`, both base64url
  */
 export function signSwipeToken({ userId, jobId, direction }) {
