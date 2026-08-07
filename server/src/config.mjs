@@ -42,6 +42,18 @@ const schema = z.object({
   REVERSE_ATS_SCAN_CRON: z.string().default('0 7 * * *'),
   REVERSE_ATS_SCAN_SINCE_DAYS: z.coerce.number().int().positive().default(3),
   CANDIDATE_WINDOW_DAYS: z.coerce.number().int().positive().default(14),
+  // Bounds findCandidateJobs' result: without this, a broad search profile
+  // (e.g. a single common title keyword) against a large `jobs` table can
+  // match thousands of rows, and runDailyPipelineForUser's per-candidate
+  // liveness check — a real network call, before any budget gate — runs
+  // sequentially over all of them. Found live: "engineer" alone matched
+  // 9628 of 86384 scanned jobs, making POST /pipeline/run run for many
+  // minutes inside one HTTP request until the client/proxy gave up
+  // ("failed to fetch", even though the server kept working). Candidates
+  // past this cap aren't lost — they have no evaluations row yet, so the
+  // next run (manual or scheduled) picks them up, same as the existing
+  // budget-stop behavior below.
+  MAX_CANDIDATES_PER_RUN: z.coerce.number().int().positive().default(150),
   PRESCORE_MIN_MATCH_RATIO: z.coerce.number().min(0).max(1).default(0.2),
   DAILY_BUDGET_USD_ECONOMY: z.coerce.number().min(0).default(1),
   DAILY_BUDGET_USD_STANDARD: z.coerce.number().min(0).default(3),
@@ -108,6 +120,7 @@ export const config = {
     reverseAtsScanCron: parsed.data.REVERSE_ATS_SCAN_CRON,
     reverseAtsScanSinceDays: parsed.data.REVERSE_ATS_SCAN_SINCE_DAYS,
     candidateWindowDays: parsed.data.CANDIDATE_WINDOW_DAYS,
+    maxCandidatesPerRun: parsed.data.MAX_CANDIDATES_PER_RUN,
     prescoreMinMatchRatio: parsed.data.PRESCORE_MIN_MATCH_RATIO,
     dailyBudgetUsd: {
       economy: parsed.data.DAILY_BUDGET_USD_ECONOMY,

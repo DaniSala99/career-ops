@@ -3,11 +3,26 @@ import { db } from '../../db/client.mjs';
 import { users } from '../../db/schema.mjs';
 import { findCandidateJobs } from './candidates.mjs';
 import { checkAndUpdateJobLiveness } from '../liveness/check.mjs';
+import { mapWithConcurrency } from '../scan/run-scan.mjs';
 import { passesZeroLlmPrescore } from './prescore.mjs';
 import { getSpentTodayUsd, getDailyBudgetUsd } from './budget.mjs';
 import { getCanonicalCv, CvNotFoundError } from '../evaluate/documents-repo.mjs';
 import { evaluateJobForUser } from '../evaluate/run-evaluate.mjs';
 import { sendDailyDigest } from '../mail/send-digest.mjs';
+
+// Liveness checks are independent per job (no shared mutable state between
+// candidates), unlike the budget-gated evaluate step below — so this phase
+// can run concurrently without changing which candidates end up evaluated
+// or in what order. Found live: even capped at 150 candidates (see
+// config.pipeline.maxCandidatesPerRun), running these fully sequentially
+// took ~2 minutes end-to-end (mostly real network round-trips to ATS APIs,
+// some via the slower Playwright fallback) — long enough that the GitHub
+// Codespaces port-forwarding proxy killed the connection before the manual
+// "Cerca ora" request ever got a response, surfacing as "failed to fetch"
+// even though the server kept working. Same modest concurrency as
+// run-scan.mjs's PER_PROVIDER_CONCURRENCY, for the same "don't hammer any
+// one ATS host" courtesy reasoning.
+const LIVENESS_CONCURRENCY = 10;
 
 /**
  * The per-user daily pipeline (roadmap Fase 2 step 1, minus the global scan —
@@ -55,14 +70,24 @@ export async function runDailyPipelineForUser(userId) {
 
   const dailyBudget = getDailyBudgetUsd(user.spendTier);
 
-  for (const job of candidates) {
+  // Concurrent pre-pass: resolve every candidate's liveness result up front
+  // (see LIVENESS_CONCURRENCY above) instead of one real network call at a
+  // time inside the sequential loop below.
+  const livenessResults = await mapWithConcurrency(candidates, LIVENESS_CONCURRENCY, async (job) => {
+    try {
+      return { liveness: await checkAndUpdateJobLiveness(job.id) };
+    } catch (err) {
+      return { error: `liveness check failed: ${err.message}` };
+    }
+  });
+
+  for (let i = 0; i < candidates.length; i++) {
+    const job = candidates[i];
+    const { liveness, error } = livenessResults[i];
     // Only exclude a definitive 'expired' — same conservative rule
     // liveness itself applies (see modules/liveness/check.mjs).
-    let liveness;
-    try {
-      liveness = await checkAndUpdateJobLiveness(job.id);
-    } catch (err) {
-      summary.errors.push({ jobId: job.id, error: `liveness check failed: ${err.message}` });
+    if (error) {
+      summary.errors.push({ jobId: job.id, error });
       continue;
     }
     if (liveness.result === 'expired') {
