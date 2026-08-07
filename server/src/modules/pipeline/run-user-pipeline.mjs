@@ -1,5 +1,6 @@
 import { eq } from 'drizzle-orm';
 import { db } from '../../db/client.mjs';
+import { config } from '../../config.mjs';
 import { users } from '../../db/schema.mjs';
 import { findCandidateJobs } from './candidates.mjs';
 import { checkAndUpdateJobLiveness } from '../liveness/check.mjs';
@@ -91,6 +92,7 @@ export async function runDailyPipelineForUser(userId) {
     return { liveness, descriptionRaw };
   });
 
+  let evaluateAttempts = 0;
   for (let i = 0; i < candidates.length; i++) {
     const job = candidates[i];
     const { liveness, error, descriptionRaw } = livenessResults[i];
@@ -111,12 +113,30 @@ export async function runDailyPipelineForUser(userId) {
       continue;
     }
 
+    // Count-based cap, independent of the $ budget below — found live: a
+    // free-tier BYOK provider (Gemini) always reports costUsd "0.000000", so
+    // spentSoFar >= dailyBudget never trips and nothing else bounded how
+    // many sequential real LLM calls one run could attempt (see
+    // MAX_EVALUATIONS_PER_RUN's own comment in config.mjs). Checked against
+    // *attempts*, not `summary.evaluated` (successes only) — found live a
+    // second time the same session: once Gemini's free-tier daily quota was
+    // actually exhausted, every call failed fast with a real 429, so
+    // `evaluated` never reached the cap and the loop kept attempting every
+    // remaining prescore-surviving candidate (123 in one real run) instead
+    // of stopping. Attempt-based counting bounds worst-case work regardless
+    // of the provider's success rate.
+    if (evaluateAttempts >= config.pipeline.maxEvaluationsPerRun) {
+      summary.budgetStopped = true;
+      break; // same "picked up next run" pattern as the $ budget stop below
+    }
+
     const spentSoFar = await getSpentTodayUsd(userId);
     if (spentSoFar >= dailyBudget) {
       summary.budgetStopped = true;
       break; // remaining candidates have no evaluations row yet -> picked up by tomorrow's run
     }
 
+    evaluateAttempts += 1;
     try {
       await evaluateJobForUser(userId, job.id);
       summary.evaluated += 1;

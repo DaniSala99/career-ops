@@ -2,12 +2,39 @@ import { resolveLlmConfig } from './resolve.mjs';
 import { callAnthropic } from './providers/anthropic.mjs';
 import { callGemini } from './providers/gemini.mjs';
 import { callOpenAiCompatible } from './providers/openai-compatible.mjs';
+import { config } from '../../config.mjs';
 
 export class DocumentNotSupportedError extends Error {
   constructor(provider) {
     super(`PDF document input (CV import, modules/documents) is only supported with the Anthropic provider — the currently selected provider ('${provider}') has no equivalent wired up yet (v1 scope, D10 in server/DECISIONS.md). Switch to 'anthropic_hosted' or 'anthropic' to import a CV PDF.`);
     this.name = 'DocumentNotSupportedError';
   }
+}
+
+export class LlmCallTimeoutError extends Error {
+  constructor(provider, timeoutMs) {
+    super(`llm/call-model: ${provider} call did not respond within ${timeoutMs}ms`);
+    this.name = 'LlmCallTimeoutError';
+  }
+}
+
+/**
+ * Bounds a provider call's wait time — found live (2026-08-07): none of the
+ * three SDKs used here (Anthropic, @google/genai, the OpenAI-compatible
+ * client) were given a per-call timeout, so a slow or rate-limited external
+ * API could hang the caller indefinitely (observed: a real Gemini free-tier
+ * call that took far longer than the ~20-25s normal case under load). The
+ * real request may still complete in the background — none of these SDKs
+ * expose an abort hook through this generic dispatcher — but the caller
+ * gets a definite answer within `config.llm.callTimeoutMs` either way.
+ */
+function withTimeout(promise, provider) {
+  const timeoutMs = config.llm.callTimeoutMs;
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new LlmCallTimeoutError(provider, timeoutMs)), timeoutMs);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
 /**
@@ -40,11 +67,11 @@ export async function callModel({ userId, systemPrompt, userMessage, tier, docum
 
   let result;
   if (resolved.provider === 'anthropic_hosted' || resolved.provider === 'anthropic') {
-    result = await callAnthropic({ apiKey: resolved.apiKey, model, systemPrompt, userMessage, tier, documentBase64, history });
+    result = await withTimeout(callAnthropic({ apiKey: resolved.apiKey, model, systemPrompt, userMessage, tier, documentBase64, history }), resolved.provider);
   } else if (resolved.provider === 'gemini') {
-    result = await callGemini({ apiKey: resolved.apiKey, model, systemPrompt, userMessage, history });
+    result = await withTimeout(callGemini({ apiKey: resolved.apiKey, model, systemPrompt, userMessage, history }), resolved.provider);
   } else if (resolved.provider === 'openai_compatible') {
-    result = await callOpenAiCompatible({ apiKey: resolved.apiKey, baseUrl: resolved.baseUrl, model, systemPrompt, userMessage, history });
+    result = await withTimeout(callOpenAiCompatible({ apiKey: resolved.apiKey, baseUrl: resolved.baseUrl, model, systemPrompt, userMessage, history }), resolved.provider);
   } else {
     throw new Error(`llm/call-model: unknown provider '${resolved.provider}'`);
   }

@@ -63,6 +63,35 @@ const schema = z.object({
   // candidates past this cap just keep no description this run, picked up
   // next time, same "not lost" pattern as the budget-stop below.
   MAX_BROWSER_JD_FETCHES_PER_RUN: z.coerce.number().int().nonnegative().default(30),
+  // Caps evaluate calls per run independent of cost_usd — found live: the
+  // existing $ budget check (getSpentTodayUsd >= dailyBudget) never trips
+  // for a free-tier BYOK provider (Gemini's free tier reports costUsd:
+  // "0.000000" on every real call), so nothing bounded how many sequential
+  // real LLM calls (each ~10-25s observed live, doubled for any candidate
+  // whose economy score clears EVAL_PREMIUM_SCORE_THRESHOLD and gets a
+  // second premium-tier call) a single run could attempt — reopening the
+  // same proxy-timeout risk MAX_CANDIDATES_PER_RUN closed for liveness, just
+  // at the evaluate stage. Applies to both the manual "Cerca ora" trigger
+  // and the scheduled worker; a candidate past the cap isn't lost, same
+  // "picked up next run" pattern as every other cap in this file.
+  // Lowered from an initial 5 after live testing showed WHY 5 wasn't safe:
+  // no LLM provider call anywhere in this codebase has a timeout (see
+  // LLM_CALL_TIMEOUT_MS below) — under real rate-limit pressure a single
+  // call that normally takes ~20-30s can hang far longer, so even 5 capped
+  // calls could still blow well past the proxy's ~100s ceiling. 2 keeps the
+  // worst case (2 * LLM_CALL_TIMEOUT_MS + the liveness/JD-fetch pre-pass,
+  // observed live at ~24s) safely under that.
+  MAX_EVALUATIONS_PER_RUN: z.coerce.number().int().positive().default(2),
+  // Bounds a single LLM call (modules/llm/call-model.mjs) — found live: a
+  // real Gemini call normally takes ~20-25s, but under free-tier rate-limit
+  // pressure (hit while testing this same session — a real 503 "high
+  // demand" from Gemini, and separately a request that appeared to hang far
+  // longer than any successful call observed) nothing bounded how long the
+  // dispatcher would wait. The underlying HTTP request may still complete in
+  // the background (none of the three SDKs used here expose a clean abort
+  // hook through this dispatcher), but the caller gets a definite answer
+  // within this window instead of hanging indefinitely.
+  LLM_CALL_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
   PRESCORE_MIN_MATCH_RATIO: z.coerce.number().min(0).max(1).default(0.2),
   DAILY_BUDGET_USD_ECONOMY: z.coerce.number().min(0).default(1),
   DAILY_BUDGET_USD_STANDARD: z.coerce.number().min(0).default(3),
@@ -112,6 +141,7 @@ export const config = {
     anthropicEconomyModel: parsed.data.ANTHROPIC_MODEL_ECONOMY,
     anthropicPremiumModel: parsed.data.ANTHROPIC_MODEL_PREMIUM,
     premiumScoreThreshold: parsed.data.EVAL_PREMIUM_SCORE_THRESHOLD,
+    callTimeoutMs: parsed.data.LLM_CALL_TIMEOUT_MS,
     credentialsEncryptionKey: parsed.data.CREDENTIALS_ENCRYPTION_KEY,
   },
 
@@ -131,6 +161,7 @@ export const config = {
     candidateWindowDays: parsed.data.CANDIDATE_WINDOW_DAYS,
     maxCandidatesPerRun: parsed.data.MAX_CANDIDATES_PER_RUN,
     maxBrowserJdFetchesPerRun: parsed.data.MAX_BROWSER_JD_FETCHES_PER_RUN,
+    maxEvaluationsPerRun: parsed.data.MAX_EVALUATIONS_PER_RUN,
     prescoreMinMatchRatio: parsed.data.PRESCORE_MIN_MATCH_RATIO,
     dailyBudgetUsd: {
       economy: parsed.data.DAILY_BUDGET_USD_ECONOMY,

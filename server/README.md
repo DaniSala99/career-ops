@@ -500,7 +500,12 @@ nessuna logica di business duplicata:
    candidati restanti non hanno ancora una riga in `evaluations`, quindi la run di domani li
    riprende automaticamente, gratis, senza bisogno di uno stato "in coda per domani" a parte.
    I sopravvissuti passano per `evaluateJobForUser` esistente (`modules/evaluate`, invariato) —
-   l'imbuto Haiku→Sonnet vive già lì.
+   l'imbuto Haiku→Sonnet vive già lì. **Anche `MAX_EVALUATIONS_PER_RUN`** (default 2, D18
+   continuazione) ferma la run allo stesso modo, indipendente dal $ — il tetto in dollari non
+   scatta mai con un provider BYOK a costo zero (Gemini free tier), trovato dal vivo con una
+   chiave reale attivata dall'utente. Conta i **tentativi**, non i successi (altro bug reale
+   trovato dal vivo: con la quota del provider esaurita, ogni chiamata falliva veloce e
+   `evaluated` non saliva mai, quindi il tetto sui soli successi non fermava nulla).
 6. Ogni chiamata a `evaluateJobForUser` è in try/catch per singolo candidato: un fallimento (JD
    insufficiente, report malformato, o in questo ambiente "nessuna `ANTHROPIC_API_KEY`") non
    deve interrompere il resto della run né far fallire il job BullMQ.
@@ -1700,7 +1705,10 @@ il messaggio utente salvato comunque nel caso della Q&A.
 Ogni chiamata LLM del server (evaluate, D8's tailor CV/cover letter, apply-email, chat) passa
 ora da **un unico punto**, `call-model.mjs`'s `callModel({userId, ...})`, che risolve quale
 provider/modello questo utente ha configurato (`resolve.mjs`) e dispatcha all'implementazione
-giusta. I vecchi client Anthropic-only (`evaluate/anthropic-client.mjs`, `gemini-client.mjs`,
+giusta. **Da D18 (continuazione), ogni chiamata passa anche per `withTimeout()`** — nessuno dei
+tre provider aveva mai un timeout proprio, e sotto pressione reale di rate-limit una chiamata
+normalmente da ~20-30s può bloccarsi molto più a lungo; `LLM_CALL_TIMEOUT_MS` (default 30s)
+garantisce sempre una risposta definita al chiamante. I vecchi client Anthropic-only (`evaluate/anthropic-client.mjs`, `gemini-client.mjs`,
 `llm-client.mjs`) **non esistono più** — la logica Anthropic vive ora in
 `llm/providers/anthropic.mjs`, parametrizzata per chiave invece di leggere
 `config.llm.anthropicApiKey` direttamente. **Nota aggiunta in fase di merge (D14):** D8's

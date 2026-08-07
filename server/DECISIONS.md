@@ -1134,6 +1134,53 @@ fix (si arricchiscono da sole, una alla volta, quando incontrate come candidate 
 un fetcher API dedicato per qualunque provider oltre a Workday/Greenhouse/Ashby/Lever (il fallback
 browser generico li copre tutti uniformemente per ora).
 
+**Continuazione stessa giornata — il vero test con una chiave LLM reale scopre due gap ulteriori,
+non ancora coperti da D18.** Subito dopo aver spedito D18, l'utente ha fornito una vera chiave
+Gemini (già presente ma inutilizzata in `.env`, D10-era) e l'ha attivata come provider BYOK del
+proprio utente (`PUT /me/llm-credentials/gemini` + `PATCH /me {llmProvider: 'gemini'}`) — la prima
+volta in questa sessione con un provider realmente funzionante attivo. Una `POST /evaluate/<jobId>`
+diretta ha prodotto un report reale (Spotify, score 1.5, `gemini-flash-latest`, `costUsd: 0.000000`)
+— la pipeline **funziona davvero**, end-to-end, per la prima volta in questo ambiente. Ma il primo
+`POST /pipeline/run` reale col provider attivo si è bloccato di nuovo (>10 minuti senza risposta,
+nessun `request completed` nel log), stesso sintomo di oggi ma per una causa diversa e più
+profonda:
+
+1. **Il tetto `spentSoFar >= dailyBudget` non scatta mai con un provider a costo zero.** Gemini free
+   tier riporta `costUsd: "0.000000"` su ogni chiamata reale — nulla limitava quante chiamate LLM
+   sequenziali una singola run potesse tentare. Fix: nuovo `MAX_EVALUATIONS_PER_RUN` (config.mjs),
+   un tetto per conteggio indipendente dal costo in $, controllato in `run-user-pipeline.mjs` prima
+   di ogni tentativo di evaluate.
+2. **Nessuna chiamata LLM, in nessun provider di questo codebase, aveva mai un timeout.** Un
+   diagnostico strumentato (`node .dev-logs/diagnose-pipeline.mjs`, eseguito fuori dall'HTTP per
+   isolare la causa) ha mostrato che le chiamate normali impiegano ~20-30s ciascuna, ma sotto
+   pressione reale di rate-limit una singola chiamata può bloccarsi molto più a lungo — confermato
+   dal vivo con un vero `503 UNAVAILABLE` ("high demand") e, nella run successiva, una chiamata mai
+   risolta entro l'attesa. Fix: nuovo `withTimeout()` in `modules/llm/call-model.mjs`, l'unico punto
+   di dispatch per tutti e tre i provider — un `Promise.race` contro `LLM_CALL_TIMEOUT_MS` (default
+   30s) attorno a ciascuna chiamata, così il chiamante riceve sempre una risposta definita anche se
+   la richiesta reale continua in background (nessuno dei tre SDK espone un hook di abort pulito
+   attraverso questo dispatcher generico).
+3. **Un terzo bug, trovato verificando il fix #1 dal vivo, non ipotetico:** `MAX_EVALUATIONS_PER_RUN`
+   controllava `summary.evaluated` (solo i successi) — con la quota gratuita di Gemini esaurita da
+   tutti i test di oggi, ogni chiamata falliva velocemente con un vero `429`, `evaluated` non
+   raggiungeva mai il tetto, e il loop continuava a tentare ogni candidato rimasto sopravvissuto al
+   prescore (123 tentativi in una run reale). Corretto contando i **tentativi**
+   (`evaluateAttempts`), non i successi — l'unico modo di limitare davvero il lavoro nel caso peggiore
+   indipendentemente dal tasso di successo del provider.
+
+`MAX_EVALUATIONS_PER_RUN` abbassato da 5 (primo tentativo) a **2** dopo aver visto dal vivo quanto
+può volerci: con `LLM_CALL_TIMEOUT_MS=30000`, il caso peggiore è ~2×30s più il pre-pass di
+liveness/JD-fetch (~20-25s osservato) — sotto il tetto di ~100s del proxy con margine.
+
+**Verificato end-to-end in questo ambiente, l'ultima run reale attraverso l'URL Codespace
+forwarded** (stessa identica riproduzione usata per tutti i fix di oggi): `evaluated: 0`,
+`budgetStopped: true`, **3 errori** (2× `429` reale — quota Gemini esaurita, atteso dato il volume
+di test di oggi — più 1× fallimento digest atteso, `RESEND_API_KEY` non reale), **25.9 secondi**
+totali. Bloccato in modo prevedibile e veloce indipendentemente dall'esito del provider — non più
+un'attesa indefinita. La chiave Gemini reale resta attiva per l'utente dev; una valutazione reale
+tornerà a completare quando la quota giornaliera si resetta (o con un'altra chiave/provider), la
+meccanica stessa è già provata funzionante (vedi la valutazione Spotify sopra).
+
 ## Decisioni rimandate — stato
 
 Le tre righe di questa tabella (scritta prima di iniziare a scrivere codice) sono ora tutte
