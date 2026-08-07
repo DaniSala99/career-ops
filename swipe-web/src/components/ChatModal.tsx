@@ -51,6 +51,27 @@ interface Props {
  * the rest of Fase 6, confirmed by the user over the roadmap's literal
  * "auto-generate on every like" framing.
  */
+
+// Known failure reasons from findContactForApplication/lookupContact
+// (server/src/modules/contacts) — found live (2026-08-07): a bare
+// "Nessun contatto trovato (search_error_403)" told the user nothing
+// actionable. `plan_restricted` in particular is common (Apollo's People
+// Search API requires a paid Apollo plan; a Free-plan key gets a real
+// HTTP 403 with error_code "API_INACCESSIBLE"), so it's worth a specific,
+// non-technical message rather than falling through to the generic one.
+const CONTACT_LOOKUP_FAILURE_MESSAGES: Record<string, string> = {
+  no_apollo_key: 'Nessuna chiave Apollo configurata — aggiungila in Impostazioni.',
+  quota_exceeded: 'Crediti Apollo esauriti o rate limit raggiunto — riprova più tardi.',
+  plan_restricted: 'Il piano Apollo collegato non include l’accesso a questa funzione (serve un piano a pagamento) — vedi apollo.io/pricing.',
+  no_match: 'Nessun contatto trovato per questa azienda su Apollo.',
+  network_error: 'Apollo non ha risposto — riprova più tardi.',
+  invalid_response: 'Risposta di Apollo non valida — riprova più tardi.',
+};
+
+function describeContactLookupFailure(reason?: string): string {
+  if (!reason) return 'Nessun contatto trovato.';
+  return CONTACT_LOOKUP_FAILURE_MESSAGES[reason] ?? `Nessun contatto trovato (${reason}).`;
+}
 export function ChatModal({
   applicationId, company, applyAnalysis, contact, onClose, onOpenDiff, onOpenApplyPreview, onOpenEmail,
 }: Props) {
@@ -215,7 +236,7 @@ export function ChatModal({
       if (result.found && result.contact) {
         setLocalContact(result.contact);
       } else {
-        setContactError(result.reason ? `Nessun contatto trovato (${result.reason})` : 'Nessun contatto trovato');
+        setContactError(describeContactLookupFailure(result.reason));
       }
     } catch (err) {
       setContactError(err instanceof ApiError ? err.message : 'Errore imprevisto');

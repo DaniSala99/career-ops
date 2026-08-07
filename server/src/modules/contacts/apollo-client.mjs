@@ -47,6 +47,40 @@ async function callApollo(url, apiKey, body, fetchImpl) {
 }
 
 /**
+ * Reads and logs a non-ok Apollo response's real body (previously discarded
+ * entirely -- a caller only ever saw a bare "search_error_403", with no way
+ * to tell "invalid key" apart from "this endpoint isn't on your plan"
+ * without re-deriving it by hand against the live API). Apollo's own error
+ * payload is `{error, error_code}` on the errors actually observed live
+ * (e.g. `error_code: "API_INACCESSIBLE"` for a Free-plan key hitting a
+ * paid-only endpoint -- confirmed 2026-08-07 against a real key). Falls back
+ * to `null` fields, never throws -- reading the body is a diagnostics
+ * nice-to-have, not allowed to break the caller's own error handling.
+ *
+ * @param {Response} res
+ * @returns {Promise<{errorCode: string|null, message: string|null}>}
+ */
+async function readApolloError(res, label) {
+  let text = '';
+  try {
+    text = await res.text();
+  } catch {
+    return { errorCode: null, message: null };
+  }
+  let errorCode = null;
+  let message = null;
+  try {
+    const parsed = JSON.parse(text);
+    errorCode = parsed?.error_code ?? null;
+    message = parsed?.error ?? null;
+  } catch {
+    // non-JSON body -- fall through with errorCode/message left null
+  }
+  console.error(`[contacts] Apollo ${label} returned ${res.status}`, { errorCode, message, rawBody: text.slice(0, 500) });
+  return { errorCode, message };
+}
+
+/**
  * Orchestrates search → pick → enrich, at most two Apollo calls, the
  * credit-consuming enrich call only for the single picked candidate. Never
  * throws for a "nothing found" outcome — always {contact: null, reason}.
@@ -59,7 +93,11 @@ export async function lookupContact({ company, domain, apiKey, fetchImpl = fetch
     return { contact: null, reason: 'network_error' };
   }
   if (searchRes.status === 402 || searchRes.status === 429) return { contact: null, reason: 'quota_exceeded' };
-  if (!searchRes.ok) return { contact: null, reason: `search_error_${searchRes.status}` };
+  if (!searchRes.ok) {
+    const { errorCode } = await readApolloError(searchRes, 'search');
+    if (errorCode === 'API_INACCESSIBLE') return { contact: null, reason: 'plan_restricted' };
+    return { contact: null, reason: `search_error_${searchRes.status}` };
+  }
 
   let searchJson;
   try {
@@ -77,7 +115,11 @@ export async function lookupContact({ company, domain, apiKey, fetchImpl = fetch
     return { contact: null, reason: 'network_error' };
   }
   if (matchRes.status === 402 || matchRes.status === 429) return { contact: null, reason: 'quota_exceeded' };
-  if (!matchRes.ok) return { contact: null, reason: `enrich_error_${matchRes.status}` };
+  if (!matchRes.ok) {
+    const { errorCode } = await readApolloError(matchRes, 'enrich');
+    if (errorCode === 'API_INACCESSIBLE') return { contact: null, reason: 'plan_restricted' };
+    return { contact: null, reason: `enrich_error_${matchRes.status}` };
+  }
 
   let contact;
   try {
