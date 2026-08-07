@@ -1181,6 +1181,39 @@ un'attesa indefinita. La chiave Gemini reale resta attiva per l'utente dev; una 
 tornerà a completare quando la quota giornaliera si resetta (o con un'altra chiave/provider), la
 meccanica stessa è già provata funzionante (vedi la valutazione Spotify sopra).
 
+**Stessa giornata, terza continuazione — Ollama locale (provato, timeout troppo corto su CPU) e
+OpenRouter (provato, funzionante).** Su richiesta dell'utente, installato Ollama in locale
+(`llama3.2:1b`, l'unico modello che entra nelle risorse disponibili — 2 core CPU, poca RAM libera)
+come provider `openai_compatible` senza chiave. Un vero `POST /evaluate` è fallito al timeout di
+30s: il prompt di valutazione reale (molto più lungo di un test banale) su CPU pura impiega più dei
+~20-30s osservati per i provider hosted. Non approfondito oltre — l'utente ha fornito nel frattempo
+una vera chiave **OpenRouter**, che risulta compatibile con l'API OpenAI standard e quindi con lo
+stesso provider `openai_compatible` **senza alcuna modifica al codice**, solo cambiando `baseUrl` a
+`https://openrouter.ai/api/v1`. **Nota architetturale:** Ollama e OpenRouter condividono lo stesso
+slot di credenziale (`openai_compatible`, una riga per utente) — passare dall'uno all'altro
+significa risalvare la credenziale, non tenerle entrambe attive in parallelo.
+
+Un vero `POST /evaluate` via OpenRouter (`openai/gpt-4o-mini`) è riuscito: score 4.2, tier
+`premium` (la soglia economy→premium è scattata, quindi 2 vere chiamate), `costUsd: null` (limite
+noto D13 — il costo è tracciato solo per Anthropic). Il primo giro di `/pipeline/run` attraverso
+l'URL Codespace si è però bloccato di nuovo per minuti — non lo stesso bug di prima: un processo
+Ollama orfano dal test precedente (la promise abortita da `withTimeout` non interrompe la richiesta
+reale sottostante, come già documentato nel suo stesso commento) teneva il 73% della CPU disponibile
+(2 core totali), affamando tutto il resto. Fermato Ollama del tutto. Una **seconda run**, con le
+risorse libere, si è comunque bloccata per diversi minuti — isolata con tre diagnostici mirati
+(pre-pass sequenziale: 15 candidati in 12.6s; pre-pass concorrente reale, 150 candidati in 24.8s;
+`runDailyPipelineForUser` chiamata direttamente, bypassando HTTP: 95.1s, nessun blocco) — nessuno dei
+tre ha riprodotto il blocco, la causa più probabile è traffico reale concorrente (es. una sessione
+browser dell'utente stesso che polla altri endpoint) mai isolato con certezza. Dato che anche il
+percorso pulito (95.1s) restava vicino al tetto di ~100s del proxy, `MAX_EVALUATIONS_PER_RUN`
+abbassato ulteriormente da 2 a **1** (ogni "valutazione" può essere fino a 2 chiamate reali —
+economy poi premium — quindi anche 2 tentativi nel caso peggiore erano 4 chiamate). **Verificato
+end-to-end nell'ultima run reale attraverso l'URL Codespace**, la stessa identica riproduzione
+usata tutto il giorno: **74.0 secondi**, nessun blocco, un tentativo di valutazione fallito in modo
+pulito (report del modello senza il blocco `SCORE_SUMMARY` atteso — varianza del modello, non un
+guasto di infrastruttura) catturato correttamente dal try/catch per-candidato senza interrompere la
+run.
+
 ## Decisioni rimandate — stato
 
 Le tre righe di questa tabella (scritta prima di iniziare a scrivere codice) sono ora tutte

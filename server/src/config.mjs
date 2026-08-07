@@ -74,14 +74,15 @@ const schema = z.object({
   // at the evaluate stage. Applies to both the manual "Cerca ora" trigger
   // and the scheduled worker; a candidate past the cap isn't lost, same
   // "picked up next run" pattern as every other cap in this file.
-  // Lowered from an initial 5 after live testing showed WHY 5 wasn't safe:
-  // no LLM provider call anywhere in this codebase has a timeout (see
-  // LLM_CALL_TIMEOUT_MS below) — under real rate-limit pressure a single
-  // call that normally takes ~20-30s can hang far longer, so even 5 capped
-  // calls could still blow well past the proxy's ~100s ceiling. 2 keeps the
-  // worst case (2 * LLM_CALL_TIMEOUT_MS + the liveness/JD-fetch pre-pass,
-  // observed live at ~24s) safely under that.
-  MAX_EVALUATIONS_PER_RUN: z.coerce.number().int().positive().default(2),
+  // Lowered twice after live testing: an initial 5 wasn't safe because no
+  // LLM provider call anywhere in this codebase had a timeout (see
+  // LLM_CALL_TIMEOUT_MS below); then 2 still measured ~95s end-to-end via a
+  // direct (non-HTTP) call — each "evaluation" can be up to 2 real calls
+  // (economy, then premium if the score clears EVAL_PREMIUM_SCORE_THRESHOLD),
+  // so 2 attempts is worst-case 4 calls. 1 keeps the worst case (2 calls *
+  // LLM_CALL_TIMEOUT_MS + the liveness/JD-fetch pre-pass, ~25s observed
+  // live) with real margin under the proxy's ~100s ceiling.
+  MAX_EVALUATIONS_PER_RUN: z.coerce.number().int().positive().default(1),
   // Bounds a single LLM call (modules/llm/call-model.mjs) — found live: a
   // real Gemini call normally takes ~20-25s, but under free-tier rate-limit
   // pressure (hit while testing this same session — a real 503 "high

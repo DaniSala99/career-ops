@@ -500,12 +500,13 @@ nessuna logica di business duplicata:
    candidati restanti non hanno ancora una riga in `evaluations`, quindi la run di domani li
    riprende automaticamente, gratis, senza bisogno di uno stato "in coda per domani" a parte.
    I sopravvissuti passano per `evaluateJobForUser` esistente (`modules/evaluate`, invariato) —
-   l'imbuto Haiku→Sonnet vive già lì. **Anche `MAX_EVALUATIONS_PER_RUN`** (default 2, D18
-   continuazione) ferma la run allo stesso modo, indipendente dal $ — il tetto in dollari non
-   scatta mai con un provider BYOK a costo zero (Gemini free tier), trovato dal vivo con una
-   chiave reale attivata dall'utente. Conta i **tentativi**, non i successi (altro bug reale
-   trovato dal vivo: con la quota del provider esaurita, ogni chiamata falliva veloce e
-   `evaluated` non saliva mai, quindi il tetto sui soli successi non fermava nulla).
+   l'imbuto Haiku→Sonnet vive già lì. **Anche `MAX_EVALUATIONS_PER_RUN`** (default 1, abbassato da
+   5→2→1 nella stessa giornata via test dal vivo — D18 continuazione) ferma la run allo stesso
+   modo, indipendente dal $ — il tetto in dollari non scatta mai con un provider BYOK a costo zero
+   (Gemini free tier), trovato dal vivo con una chiave reale attivata dall'utente. Conta i
+   **tentativi**, non i successi (altro bug reale trovato dal vivo: con la quota del provider
+   esaurita, ogni chiamata falliva veloce e `evaluated` non saliva mai, quindi il tetto sui soli
+   successi non fermava nulla).
 6. Ogni chiamata a `evaluateJobForUser` è in try/catch per singolo candidato: un fallimento (JD
    insufficiente, report malformato, o in questo ambiente "nessuna `ANTHROPIC_API_KEY`") non
    deve interrompere il resto della run né far fallire il job BullMQ.
@@ -1727,7 +1728,11 @@ sono cinque; `documentBase64` resta comunque nel dispatcher, dormiente.
   endpoint compatibile** (`openai` npm package, nuova dipendenza, `baseURL` configurabile).
   **Ollama non è un quarto provider**: la sua API HTTP è già compatibile OpenAI
   (`/v1/chat/completions`), quindi è lo stesso client puntato su un `baseUrl` diverso — verificato
-  dal vivo (vedi sotto).
+  dal vivo (vedi sotto). **Lo stesso vale per OpenRouter** (`https://openrouter.ai/api/v1`,
+  D18 continuazione) — verificato dal vivo con una chiave reale, zero modifiche al codice, solo
+  `baseUrl`/`apiKey`/nomi modello nella credenziale. Ollama e OpenRouter condividono lo stesso slot
+  di credenziale `openai_compatible` (una riga per utente) — passare dall'uno all'altro significa
+  risalvarla, non tenerle entrambe attive.
 
 **Storage e cifratura:** nuova tabella `llm_credentials` (una riga per `(userId, provider)`, mai per
 `anthropic_hosted`) — un utente può tenere più provider salvati anche se solo uno è "attivo".
